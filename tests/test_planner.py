@@ -22,7 +22,7 @@ TAKEOFF = (-35.363261, 149.165230)
 
 def settings_for(corners_m, height_m=10.0, keep_inside=False, margin=0.0):
     """Settings for an area given in metres east and north of takeoff."""
-    area = tuple(planner._to_position(corner, TAKEOFF) for corner in corners_m)
+    area = tuple(planner.to_position(corner, TAKEOFF) for corner in corners_m)
     return SurveySettings(
         area, TAKEOFF, height_m, 5.0, keep_inside, margin, 62.0, 48.0, 0.2
     )
@@ -68,7 +68,7 @@ def test_every_spot_is_seen(shape):
     checked = 0
     for x in range(math.floor(min(xs)), math.ceil(max(xs)) + 1, 2):
         for y in range(math.floor(min(ys)), math.ceil(max(ys)) + 1, 2):
-            if planner._is_inside((x, y), plan.area):
+            if planner.is_inside((x, y), plan.area):
                 assert is_seen((x, y), plan), f"missed {x}, {y}"
                 checked += 1
     assert checked > 50
@@ -132,7 +132,7 @@ def smallest_gap_to_edge(plan):
         steps = math.ceil(math.dist(a, b) / 0.2)
         for i in range(steps + 1):
             p = tuple(u + (v - u) * i / steps for u, v in zip(a, b))
-            assert planner._is_inside(p, plan.area)
+            assert planner.is_inside(p, plan.area)
             gaps.append(
                 min(planner._distance_to_segment(p, *e) for e in planner._edges(plan.area))
             )

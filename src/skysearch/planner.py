@@ -46,7 +46,7 @@ def ground_width(height_m, field_of_view_deg):
 
 
 def make_plan(settings):
-    area = [_to_metres(corner, settings.takeoff) for corner in settings.area]
+    area = [to_metres(corner, settings.takeoff) for corner in settings.area]
     _check_area(area)
     strip = ground_width(settings.height_m, settings.field_of_view_deg)
     view_along = ground_width(settings.height_m, settings.field_of_view_along_deg)
@@ -67,7 +67,7 @@ def make_plan(settings):
 
     unseen, unseen_percent, square = _find_unseen(area, route, strip, view_along)
     return Plan(
-        waypoints=tuple(_to_position(p, settings.takeoff) for p in route),
+        waypoints=tuple(to_position(p, settings.takeoff) for p in route),
         route=tuple(route),
         area=tuple(area),
         height_m=settings.height_m,
@@ -166,7 +166,7 @@ def _find_unseen(area, route, strip, view_along):
     for column in range(math.ceil((max(xs) - min(xs)) / square)):
         for row in range(math.ceil((max(ys) - min(ys)) / square)):
             p = (min(xs) + (column + 0.5) * square, min(ys) + (row + 0.5) * square)
-            if _is_inside(p, area):
+            if is_inside(p, area):
                 total += 1
                 if not any(_sees(a, b, p, strip, view_along) for a, b in lines):
                     unseen.append(p)
@@ -239,14 +239,14 @@ def _leg_time(distance, speed):
 # --- Geometry helpers ---
 
 
-def _to_metres(position, origin):
+def to_metres(position, origin):
     north = math.radians(position[0] - origin[0]) * EARTH_RADIUS_M
     east_degrees = (position[1] - origin[1] + 180) % 360 - 180
     east = math.radians(east_degrees) * EARTH_RADIUS_M
     return east * math.cos(math.radians(origin[0])), north
 
 
-def _to_position(point, origin):
+def to_position(point, origin):
     x, y = point
     latitude = origin[0] + math.degrees(y / EARTH_RADIUS_M)
     shrink = math.cos(math.radians(origin[0]))
@@ -276,13 +276,19 @@ def _distance_to_segment(p, a, b):
     return math.dist(p, (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
 
 
-def _is_inside(p, area):
+def is_inside(p, area):
     inside = False
     for (x1, y1), (x2, y2) in _edges(area):
         if (y1 > p[1]) != (y2 > p[1]):
             if p[0] < x1 + (x2 - x1) * (p[1] - y1) / (y2 - y1):
                 inside = not inside
     return inside
+
+
+def gap_to_edge(p, area):
+    """Distance to the nearest edge: positive inside the area, negative outside."""
+    gap = min(_distance_to_segment(p, *edge) for edge in _edges(area))
+    return gap if is_inside(p, area) else -gap
 
 
 def _distance_outside(route, area):
@@ -292,9 +298,7 @@ def _distance_outside(route, area):
         steps = max(1, math.ceil(math.dist(a, b)))
         for i in range(steps + 1):
             p = tuple(u + (v - u) * i / steps for u, v in zip(a, b))
-            if not _is_inside(p, area):
-                edge = min(_distance_to_segment(p, *e) for e in _edges(area))
-                furthest = max(furthest, edge)
+            furthest = max(furthest, -gap_to_edge(p, area))
     return furthest
 
 

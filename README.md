@@ -3,11 +3,36 @@
 A project to build a search drone that surveys an area and looks for people
 with its camera.
 
-**Status: early.** The program connects to a simulated drone, shows its
-position and battery level, and can start and stop its motors on the ground.
-It can also plan a survey route. It cannot fly or detect anything yet.
+**Status: early, simulator only.** The program plans a survey route, flies it
+with a simulated drone, returns and lands. It cannot detect people yet and has
+never flown a real drone.
 
-![Planned route over a small field](docs/images/small_field.svg)
+![Planned and flown route in the simulator](docs/images/flight.svg)
+
+## Fly in the simulator
+
+Build the simulator once ([how to](docs/simulator.md)). Then, in one terminal:
+
+```sh
+./scripts/start_sim.sh
+```
+
+and in a second one:
+
+```sh
+uv run skysearch fly
+```
+
+The drone takes off, flies every line, returns and lands. The program then
+prints a report (time, distance, battery, highest point, whether it stayed
+inside the area, landing accuracy) and saves the picture above.
+
+**Ctrl+C** during the flight makes the drone return and land; the program ends
+after the landing. Closing the terminal or a normal `kill` does the same.
+
+**Not handled yet:** if the program is killed by force or the computer stops,
+the simulated drone stays in the air. Low battery, a lost link, a fence and
+pilot takeover are the next step.
 
 ## Route planner
 
@@ -24,6 +49,8 @@ and saves a picture to `output/plan.svg`.
   20% overlap. The camera angles are placeholders until the camera is known.
 - **Direction:** the lines run the way that needs the fewest of them, so the
   drone turns as little as possible.
+![Planned route over a small field](docs/images/small_field.svg)
+
 - **Staying inside:** with `keep_inside = true` the whole planned route,
   including the way there and back, stays inside the area with a margin. If the
   camera then misses ground near the edges, the summary says how much and the
@@ -35,8 +62,9 @@ and saves a picture to `output/plan.svg`.
 ![Planned route over the larger example area](docs/images/large_area.svg)
 
 - **Assumptions:** flat ground, a camera pointing straight down with its wide
-  side across the flight direction, and no wind. The time is an estimate that
-  has not been compared with a flight yet.
+  side across the flight direction, and no wind. The time is an
+  estimate; in the simulator the small field took 1 min 42 s instead of
+  1 min 50 s.
 
 ## Safety lock
 

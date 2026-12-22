@@ -6,9 +6,12 @@ WIDTH = 900  # pixels
 MARGIN = 60
 
 
-def draw_plan(plan):
-    """Return the picture as SVG text. North is up."""
-    points = [*plan.area, *plan.route, (0, 0)]
+def draw_plan(plan, flown=(), flown_caption=""):
+    """Return the picture as SVG text. North is up.
+
+    flown: the real path in metres, if the route has been flown.
+    """
+    points = [*plan.area, *plan.route, *flown, (0, 0)]
     border = max(plan.strip_width_m, plan.view_along_m) / 2
     left = min(x for x, _ in points) - border
     right = max(x for x, _ in points) + border
@@ -17,7 +20,7 @@ def draw_plan(plan):
     scale = (WIDTH - 2 * MARGIN) / max(right - left, top - bottom)
     width = (right - left) * scale + 2 * MARGIN
     map_height = (top - bottom) * scale + 2 * MARGIN
-    height = map_height + 50
+    height = map_height + (73 if flown else 50)
 
     def place(point):
         x = MARGIN + (point[0] - left) * scale
@@ -68,6 +71,11 @@ def draw_plan(plan):
         f'<polyline points="{path(plan.route)}" stroke="#1d4ed8" stroke-width="2.5" '
         'fill="none"/>'
     )
+    if flown:
+        parts.append(
+            f'<polyline class="flown" points="{path(flown)}" stroke="#db2777" '
+            'stroke-width="2.5" stroke-linejoin="round" fill="none"/>'
+        )
     # An arrow in the middle of each line shows the direction.
     for a, b in zip(plan.route[::2], plan.route[1::2]):
         middle = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
@@ -104,9 +112,14 @@ def draw_plan(plan):
         f"{plan.height_m:g} m high · {plan.line_count} lines · "
         f"{plan.distance_m:.0f} m · about {plan.flight_time_s / 60:.1f} min"
     )
+    if flown:
+        caption = f"Planned (blue): {caption}"
+        parts.append(text(
+            20, map_height + 28, f"Real (pink): {flown_caption}", 'fill="#be185d"'
+        ))
     parts.append(text(20, map_height + 5, caption))
     parts.append(text(
-        20, map_height + 28,
+        20, height - 22,
         "Orange: area to search. Light blue: ground the camera sees. Red: not seen.",
         'fill="#6b7280"',
     ))

@@ -1,4 +1,4 @@
-"""Command line: `skysearch plan`, `skysearch status`, `skysearch ground-test`."""
+"""Command line: `skysearch plan`, `fly`, `status` and `ground-test`."""
 
 import argparse
 import sys
@@ -6,12 +6,15 @@ import time
 from pathlib import Path
 
 from skysearch.drone import Drone, DroneError
+from skysearch.flight import Flight
 from skysearch.picture import draw_plan
 from skysearch.planner import make_plan
+from skysearch.report import make_report
 from skysearch.safety import SafetyError
 from skysearch.settings import SettingsError, load_settings
 
 DEFAULT_ADDRESS = "tcp:127.0.0.1:5760"
+STOPPED = 130  # the usual exit code after Ctrl+C
 DEFAULT_SETTINGS = "config/small_field.toml"
 
 
@@ -40,13 +43,33 @@ def plan(options):
         )
     else:
         print("Not seen:        nothing, the camera sees the whole area")
-    picture = Path(options.picture)
+    save_picture(options.picture, draw_plan(result))
+
+
+def save_picture(path, svg):
+    path = Path(path)
     try:
-        picture.parent.mkdir(parents=True, exist_ok=True)
-        picture.write_text(draw_plan(result), encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(svg, encoding="utf-8")
     except OSError as error:
         raise SettingsError(f"Cannot save the picture: {error}") from error
-    print(f"Picture:         {picture}")
+    print(f"Picture:         {path}")
+
+
+def fly(drone, options):
+    """Fly the survey, return, land, then print a report and save a picture."""
+    settings = read_settings(options)
+    survey = make_plan(settings)
+    flight = Flight(drone, survey, settings)
+    flight.run()
+    report = make_report(survey, settings, flight)
+    print()
+    print(report.text)
+    save_picture(options.picture, draw_plan(survey, report.path, report.caption))
+    if flight.stopped_by_user:
+        return STOPPED
+    if flight.problem:
+        raise DroneError(f"The survey was not finished: {flight.problem}")
 
 
 def show(telemetry):
@@ -75,9 +98,8 @@ def ground_test(drone, options):
     settings = read_settings(options)
     drone.set_return(settings.height_m, settings.speed_m_s)
     print(f"Return set to {settings.height_m:g} m high, {settings.speed_m_s:g} m/s.")
-    drone.set_mode("GUIDED")
     print("Waiting until the drone is ready ...")
-    drone.wait_until_ready_to_arm()
+    drone.get_ready()
     print("Safety check again, then arming ...")
     drone.arm()
     show(drone.telemetry)
@@ -92,7 +114,7 @@ def with_drone(action):
     def run(options):
         with Drone(options.address) as drone:
             print("Safety check passed: this is a simulator.")
-            action(drone, options)
+            return action(drone, options)
 
     return run
 
@@ -117,11 +139,14 @@ def make_parser():
     command.set_defaults(run=plan)
 
     for name, action, parents, text in [
+        ("fly", fly, [survey], "fly the survey, return and land"),
         ("status", status, [], "show live telemetry"),
         ("ground-test", ground_test, [survey], "start and stop the motors on the ground"),
     ]:
         command = commands.add_parser(name, parents=parents, help=text)
         command.add_argument("--address", default=DEFAULT_ADDRESS)
+        if name == "fly":
+            command.add_argument("--picture", default="output/flight.svg")
         command.set_defaults(run=with_drone(action))
     return parser
 
@@ -129,7 +154,7 @@ def make_parser():
 def main(arguments=None):
     options = make_parser().parse_args(arguments)
     try:
-        options.run(options)
+        return options.run(options) or 0
     except SafetyError as error:
         print(f"REFUSED: {error}\nThe motors were not started.", file=sys.stderr)
         return 2
@@ -138,4 +163,4 @@ def main(arguments=None):
         return 1
     except KeyboardInterrupt:
         print("Stopped.")
-    return 0
+        return STOPPED

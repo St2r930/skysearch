@@ -1,0 +1,188 @@
+"""Fly the planned survey: take off, visit every point, return and land.
+
+The most important rule: once the motors are running, this program does not
+end before it has told the drone to come home and has seen it land.
+"""
+
+import math
+import signal
+import threading
+import time
+from contextlib import contextmanager
+
+from skysearch.drone import DroneError
+from skysearch.planner import to_metres
+
+ARRIVED_WITHIN_M = 1.0
+TAKEOFF_WITHIN_M = 3.0  # the drone must start this close to the planned point
+RETURN_TRIES = 3
+ON_GROUND_M = 0.5
+
+
+class StopRequested(Exception):
+    """The user pressed Ctrl+C."""
+
+
+class Flight:
+    def __init__(self, drone, plan, settings):
+        self.drone = drone
+        self.plan = plan
+        self.settings = settings
+        self.path = []  # recorded Telemetry, filled in after the flight
+        self.lines_flown = 0
+        self.problem = None  # why the survey ended early, if it did
+        self.stopped_by_user = False
+        self._stop = threading.Event()
+
+    def run(self):
+        self._prepare()
+        with self._catch_stop_signals():
+            self.drone.start_recording()
+            try:
+                say("Safety check again, then starting the motors ...")
+                self.drone.arm()
+                self._check_stop()
+                self._take_off()
+                self._fly_lines()
+                say("Survey finished. Returning ...")
+            except StopRequested:
+                self._stop.clear()  # so that another Ctrl+C is noticed
+                self.problem = "stopped by you"
+                self.stopped_by_user = True
+                say("Stopping: the drone returns and lands. Please wait ...")
+            except Exception as error:  # Whatever went wrong, bring it home.
+                self.problem = str(error)
+                say(f"Problem: {error}. Returning ...")
+            try:
+                self._come_home()
+            finally:
+                self.path = self.drone.stop_recording()
+
+    # --- Parts of the flight ---
+
+    def _prepare(self):
+        """Everything that can be done before the motors start."""
+        drone, settings = self.drone, self.settings
+        drone.set_return(settings.height_m, settings.speed_m_s)
+        drone.set_parameter("WP_SPD", settings.speed_m_s)
+        say("Waiting until the drone is ready ...")
+        drone.get_ready()
+        distance = math.hypot(*self._position())
+        if distance > TAKEOFF_WITHIN_M:
+            raise DroneError(
+                f"The drone is {distance:.0f} m from the takeoff point in the "
+                "settings file, so the planned route would not fit"
+            )
+
+    def _take_off(self):
+        height = self.settings.height_m
+        say(f"Taking off to {height:g} m ...")
+        self.drone.take_off(height)
+        self._wait(
+            lambda: self.drone.telemetry.height_m >= height - 0.5,
+            30 + height * 2, "the takeoff height",
+        )
+
+    def _fly_lines(self):
+        for number in range(self.plan.line_count):
+            say(f"Line {number + 1} of {self.plan.line_count}")
+            self._fly_to(2 * number)
+            self._fly_to(2 * number + 1)
+            self.lines_flown += 1
+
+    def _fly_to(self, index):
+        """Fly to one point of the route and wait until the drone is there."""
+        target = self.plan.route[index]
+        height = self.settings.height_m
+        distance = math.dist(self._position(), target)
+        self.drone.go_to(*self.plan.waypoints[index], height)
+
+        def arrived():
+            return (
+                math.dist(self._position(), target) <= ARRIVED_WITHIN_M
+                and abs(self.drone.telemetry.height_m - height) <= ARRIVED_WITHIN_M
+            )
+
+        limit = 30 + 3 * distance / self.settings.speed_m_s
+        self._wait(arrived, limit, f"point {index + 1} of the route")
+
+    def _come_home(self):
+        """Return, land, and wait until the motors are off.
+
+        ArduCopter does the flying (RTL mode), so it also works if our
+        program stops after this command.
+        """
+        if (self.drone.telemetry.height_m or 0) < ON_GROUND_M:
+            try:
+                self.drone.disarm()  # The drone refuses this if it is flying.
+                say("The drone is on the ground. Motors are off.")
+                return
+            except DroneError:
+                pass  # It is flying after all, so return as usual.
+        for attempt in range(1, RETURN_TRIES + 1):
+            try:
+                self.drone.set_mode("RTL")
+                break
+            except DroneError as error:
+                say(f"Return command failed ({attempt} of {RETURN_TRIES}): {error}")
+        else:
+            raise DroneError("THE DRONE MAY STILL BE FLYING: it did not accept 'return'")
+        distance = math.hypot(*self._position())
+        limit = 120 + 3 * distance / self.settings.speed_m_s + 5 * self.settings.height_m
+        deadline = time.monotonic() + limit
+        while self.drone.telemetry.armed:
+            if self._stop.is_set():
+                self._stop.clear()
+                say("Already returning. The program ends after landing.")
+            if self.drone.link_lost:
+                raise DroneError("Link lost while the drone was returning")
+            if time.monotonic() > deadline:
+                raise DroneError("The drone has not landed in time. Check it!")
+            time.sleep(0.05)
+        say("Landed. Motors are off.")
+
+    # --- Helpers ---
+
+    def _position(self):
+        t = self.drone.telemetry
+        if t.latitude is None:
+            raise DroneError("The drone's position is not known")
+        return to_metres((t.latitude, t.longitude), self.settings.takeoff)
+
+    def _check_stop(self):
+        if self._stop.is_set():
+            raise StopRequested
+
+    def _wait(self, condition, timeout_s, description):
+        deadline = time.monotonic() + timeout_s
+        while not condition():
+            self._check_stop()
+            if self.drone.link_lost:
+                raise DroneError("Link lost")
+            if time.monotonic() > deadline:
+                raise DroneError(f"Did not reach {description} in time")
+            time.sleep(0.05)
+        self._check_stop()
+
+    @contextmanager
+    def _catch_stop_signals(self):
+        """Turn Ctrl+C, `kill` and a closed terminal into a polite request.
+
+        Normally they end a program at once. Here they only set a flag, which
+        the flight checks many times per second.
+        """
+        names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+        old = {name: signal.signal(name, lambda *_: self._stop.set()) for name in names}
+        try:
+            yield
+        finally:
+            for name, handler in old.items():
+                signal.signal(name, handler)
+
+
+def say(text):
+    """Print, but never let a closed terminal stop the flight."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        pass

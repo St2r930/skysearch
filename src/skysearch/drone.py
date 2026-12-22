@@ -27,13 +27,17 @@ class Telemetry:
 
     mode: str | None = None
     armed: bool = False
-    ready_to_arm: bool = False
+    ready_to_arm: bool = False  # the drone's own checks before arming
+    position_good: bool = False  # the drone trusts its GPS position
     latitude: float | None = None
     longitude: float | None = None
     height_m: float | None = None  # above the takeoff point
+    heading_deg: float | None = None  # 0 is north, 90 is east
+    clock_s: float | None = None  # the drone's own clock
     satellites: int | None = None
     battery_volts: float | None = None
     battery_percent: int | None = None
+    battery_used_mah: int | None = None  # since the drone was switched on
 
 
 class _Waiter:
@@ -59,6 +63,7 @@ class Drone:
         self._last_heartbeat = None
         self._target = None  # (system ID, component ID) of the autopilot
         self._waiters = []
+        self._recording = None  # a list of Telemetry while recording
         self._texts = deque(maxlen=5)  # the drone's latest text messages
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
@@ -107,6 +112,17 @@ class Drone:
         last = self._last_heartbeat
         return last is None or time.monotonic() - last > LINK_LOST_AFTER_S
 
+    def start_recording(self):
+        """Keep every new position from now on."""
+        with self._lock:
+            self._recording = []
+
+    def stop_recording(self):
+        """Return the recorded path as a list of Telemetry."""
+        with self._lock:
+            path, self._recording = self._recording, None
+            return path or []
+
     # --- What we can ask the drone to do ---
 
     def check_is_simulator(self):
@@ -128,8 +144,18 @@ class Drone:
         )
         check_simulator_answers(parameter and parameter.param_value, version)
 
-    def wait_until_ready_to_arm(self, timeout_s=90):
-        """Wait until the drone's own checks pass. Set the flight mode first.
+    def get_ready(self):
+        """Wait until the drone has started up, then prepare it for flying.
+
+        The order matters. While starting, the drone reads the mode switch of
+        its radio and would undo our choice of mode.
+        """
+        self._wait_until_ready()
+        self.set_mode("GUIDED")
+        self._wait_until_ready()  # the checks are stricter in GUIDED mode
+
+    def _wait_until_ready(self, timeout_s=90):
+        """Wait until the drone's own checks pass.
 
         The drone updates these checks about once per second and they depend
         on the mode, so "ready" must stay true for a moment to count.
@@ -138,7 +164,10 @@ class Drone:
 
         def steadily_ready():
             nonlocal ready_since
-            if not self.telemetry.ready_to_arm:
+            state = self.telemetry
+            # Before arming, the drone's own checks accept a predicted
+            # position. Flying needs a real one, so wait for that as well.
+            if not (state.ready_to_arm and state.position_good):
                 ready_since = None
                 return False
             ready_since = ready_since or time.monotonic()
@@ -182,6 +211,8 @@ class Drone:
 
     def arm(self):
         """Start the motors. The safety check runs again first."""
+        if self.telemetry.mode != "GUIDED":
+            raise DroneError(f"Not starting the motors in mode {self.telemetry.mode}")
         self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
         self._wait_until(lambda: self.telemetry.armed, self._timeout_s, "arming")
 
@@ -189,6 +220,30 @@ class Drone:
         self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0)
         self._wait_until(
             lambda: not self.telemetry.armed, self._timeout_s, "disarming"
+        )
+
+    def take_off(self, height_m):
+        """Start climbing. Does not wait until the height is reached."""
+        self._command(mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, height_m)
+
+    def go_to(self, latitude, longitude, height_m):
+        """Start flying to a point. Does not wait. Works in GUIDED mode only."""
+        use_only_position = (
+            mavlink.POSITION_TARGET_TYPEMASK_VX_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_VY_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_VZ_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_AX_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_AY_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_AZ_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
+        )
+        self._send(
+            self._link.mav.set_position_target_global_int_send,
+            0, *self._target, mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+            use_only_position,
+            round(latitude * 1e7), round(longitude * 1e7), height_m,
+            0, 0, 0, 0, 0, 0, 0, 0,
         )
 
     # --- Internals ---
@@ -291,9 +346,17 @@ class Drone:
                 "latitude": message.lat / 1e7,
                 "longitude": message.lon / 1e7,
                 "height_m": message.relative_alt / 1000,
+                "heading_deg": message.hdg / 100,
+                "clock_s": message.time_boot_ms / 1000,
             }
         elif kind == "GPS_RAW_INT":
             changes = {"satellites": message.satellites_visible}
+        elif kind == "EKF_STATUS_REPORT":
+            good = message.flags & mavlink.EKF_POS_HORIZ_ABS
+            guessing = message.flags & mavlink.EKF_CONST_POS_MODE
+            changes = {"position_good": bool(good and not guessing)}
+        elif kind == "BATTERY_STATUS" and message.id == 0:
+            changes = {"battery_used_mah": message.current_consumed}
         elif kind == "STATUSTEXT":
             self._texts.append(message.text)
         elif kind == "SYS_STATUS":
@@ -308,6 +371,8 @@ class Drone:
             }
         with self._lock:
             self._telemetry = replace(self._telemetry, **changes)
+            if self._recording is not None and "latitude" in changes:
+                self._recording.append(self._telemetry)
             for waiter in self._waiters:
                 if waiter.message is None and waiter.matches(message):
                     waiter.message = message

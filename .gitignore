@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+
+# Flight logs and simulator files
+logs/
+*.tlog
+*.tlog.raw
+*.BIN
+eeprom.bin
+
+# Secrets and local settings
+.env
+.claude/settings.local.json
+
+# macOS
+.DS_Store

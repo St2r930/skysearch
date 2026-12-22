@@ -1,0 +1,21 @@
+[project]
+name = "skysearch"
+version = "0.1.0"
+description = "A search drone that surveys an area and looks for people (work in progress)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# Use uv's own Python, which is native to the machine (not Intel emulation).
+python-preference = "only-managed"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

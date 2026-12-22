@@ -1,0 +1,26 @@
+# Survey settings. All corners are [latitude, longitude].
+
+# The area to search: 3 or more corners, in order around the edge.
+# This example is next to the simulator's start point.
+area = [
+    [-35.363050, 149.165450],
+    [-35.362380, 149.165290],
+    [-35.361950, 149.166330],
+    [-35.362350, 149.167050],
+    [-35.363220, 149.166600],
+]
+
+# Where the drone starts and lands. Used for planning and the picture.
+takeoff = [-35.363261, 149.165230]
+
+# Height above the takeoff point. Lower means people look bigger, but more
+# lines are needed. To try another height: skysearch plan --height 12
+height_m = 20
+speed_m_s = 5
+
+[camera]
+# How wide the camera sees across the flight direction.
+# PLACEHOLDER: replace it when the real camera is known.
+field_of_view_deg = 62
+# How much neighbouring strips share, so no ground is missed (0.2 = 20%).
+overlap = 0.2

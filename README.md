@@ -5,7 +5,30 @@ with its camera.
 
 **Status: early.** The program connects to a simulated drone, shows its
 position and battery level, and can start and stop its motors on the ground.
-It cannot fly or detect anything yet.
+It can also plan a survey route. It cannot fly or detect anything yet.
+
+![Planned route over an example area](docs/images/plan.svg)
+
+## Route planner
+
+```sh
+uv run skysearch plan               # uses config/survey.toml
+uv run skysearch plan --height 12   # try another height
+```
+
+This prints the number of lines, the distance and the estimated flight time,
+and saves a picture to `output/plan.svg`.
+
+- **Line spacing** comes from the height and the camera's field of view, with
+  20% overlap. The field of view is a placeholder until the camera is known.
+- **Direction:** the lines run the way that needs the fewest of them, so the
+  drone turns as little as possible.
+- **Past the edge:** lines go slightly outside the area so that slanted edges
+  are covered. In areas with deep dents they also cross the dent. The summary
+  says how far outside the route goes.
+- **Assumptions:** flat ground, a camera pointing straight down with its wide
+  side across the flight direction, and no wind. The time is an estimate that
+  has not been compared with a flight yet.
 
 ## Safety lock
 

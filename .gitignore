@@ -18,3 +18,6 @@ eeprom.bin
 
 # macOS
 .DS_Store
+
+# Pictures and other results
+output/

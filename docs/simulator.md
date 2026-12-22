@@ -42,7 +42,7 @@ In a second terminal, watch its position and battery (stop with Ctrl+C):
 uv run skysearch status
 ```
 
-Fly the whole survey, return and land:
+Fly the whole survey, return and land. A live map opens in the browser:
 
 ```sh
 uv run skysearch fly

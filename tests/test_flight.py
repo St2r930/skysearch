@@ -1,6 +1,7 @@
 """Whole flights in the real ArduCopter simulator, and the flight report."""
 
 import fcntl
+import json
 import os
 import pty
 import re
@@ -40,6 +41,12 @@ def test_full_survey_in_the_simulator(start_simulator, survey):
         assert drone.telemetry.height_m < 0.5
     assert flight.problem is None
     assert flight.lines_flown == plan.line_count
+    assert [event["text"] for event in flight.log.snapshot()["events"]] == [
+        "Getting ready", "Starting the motors", "Taking off",
+        *[text.format(n) for n in (1, 2, 3, 4)
+          for text in ("Flying to line {}", "Searching along line {}")],
+        "Search finished, flying home", "Landing", "Landed, motors off",
+    ]
     report = make_report(plan, settings, flight)
     assert report.highest_m == pytest.approx(8, abs=1)  # not 15 m on the way home
     assert report.smallest_gap_m > 0.5  # inside the field all the time
@@ -73,7 +80,8 @@ def test_stopping_in_the_air_brings_the_drone_home(start_simulator, tmp_path, in
     log = tmp_path / "output.txt"
     process = subprocess.Popen(
         [sys.executable, "-c", "from skysearch.cli import main; raise SystemExit(main())",
-         "fly", "--settings", SMALL_FIELD, "--address", address, "--picture", picture],
+         "fly", "--settings", SMALL_FIELD, "--address", address, "--picture", picture,
+         "--recording", tmp_path / "flight.json", "--no-browser"],
         stdin=terminal,
         stdout=open(log, "w") if how != "keyboard" else terminal,
         stderr=subprocess.STDOUT,
@@ -107,6 +115,10 @@ def test_stopping_in_the_air_brings_the_drone_home(start_simulator, tmp_path, in
     assert "NOT FINISHED (stopped by you), 1 of 4 lines" in printed
     assert float(re.search(r"Landed: +([\d.]+) m", printed).group(1)) < 1
     assert 'class="flown"' in picture.read_text()
+    saved = json.loads((tmp_path / "flight.json").read_text())
+    assert saved["finished"] and saved["samples"]
+    words = [event["text"] for event in saved["events"]]
+    assert words[-3:] == ["Stopped early, flying home", "Landing", "Landed, motors off"]
 
 
 def take_terminal(terminal):

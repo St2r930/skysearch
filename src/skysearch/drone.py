@@ -33,6 +33,7 @@ class Telemetry:
     longitude: float | None = None
     height_m: float | None = None  # above the takeoff point
     heading_deg: float | None = None  # 0 is north, 90 is east
+    speed_m_s: float | None = None  # over the ground
     clock_s: float | None = None  # the drone's own clock
     satellites: int | None = None
     battery_volts: float | None = None
@@ -63,7 +64,7 @@ class Drone:
         self._last_heartbeat = None
         self._target = None  # (system ID, component ID) of the autopilot
         self._waiters = []
-        self._recording = None  # a list of Telemetry while recording
+        self.on_position = None  # called with Telemetry for every new position
         self._texts = deque(maxlen=5)  # the drone's latest text messages
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
@@ -111,17 +112,6 @@ class Drone:
     def link_lost(self):
         last = self._last_heartbeat
         return last is None or time.monotonic() - last > LINK_LOST_AFTER_S
-
-    def start_recording(self):
-        """Keep every new position from now on."""
-        with self._lock:
-            self._recording = []
-
-    def stop_recording(self):
-        """Return the recorded path as a list of Telemetry."""
-        with self._lock:
-            path, self._recording = self._recording, None
-            return path or []
 
     # --- What we can ask the drone to do ---
 
@@ -347,6 +337,7 @@ class Drone:
                 "longitude": message.lon / 1e7,
                 "height_m": message.relative_alt / 1000,
                 "heading_deg": message.hdg / 100,
+                "speed_m_s": math.hypot(message.vx, message.vy) / 100,
                 "clock_s": message.time_boot_ms / 1000,
             }
         elif kind == "GPS_RAW_INT":
@@ -371,9 +362,10 @@ class Drone:
             }
         with self._lock:
             self._telemetry = replace(self._telemetry, **changes)
-            if self._recording is not None and "latitude" in changes:
-                self._recording.append(self._telemetry)
             for waiter in self._waiters:
                 if waiter.message is None and waiter.matches(message):
                     waiter.message = message
                     waiter.arrived.set()
+            telemetry = self._telemetry
+        if self.on_position and "latitude" in changes:
+            self.on_position(telemetry)

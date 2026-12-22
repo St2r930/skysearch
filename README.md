@@ -7,7 +7,7 @@ with its camera.
 with a simulated drone, returns and lands. It cannot detect people yet and has
 never flown a real drone.
 
-![Planned and flown route in the simulator](docs/images/flight.svg)
+![Live map during a simulated flight](docs/images/live_map.png)
 
 ## Fly in the simulator
 
@@ -25,7 +25,27 @@ uv run skysearch fly
 
 The drone takes off, flies every line, returns and lands. The program then
 prints a report (time, distance, battery, highest point, whether it stayed
-inside the area, landing accuracy) and saves the picture above.
+inside the area, landing accuracy) and saves a picture of the planned and the
+real path to `output/flight.svg`:
+
+![Planned and flown route in the simulator](docs/images/flight.svg)
+
+### Live map and replay
+
+The live map opens in the browser when the flight starts. It shows the field,
+the planned lines, the drone and its path, the ground the camera has already
+seen, and what the drone is doing. When the flight is over, a replay button
+appears. To watch the last flight again later:
+
+```sh
+uv run skysearch replay
+```
+
+- The page is view only. It cannot send anything to the drone.
+- Only this computer can open it, and it needs no internet connection.
+- "Seen" is calculated from the position, height, direction and camera angles.
+  There is no real camera yet, and the drone's tilt is ignored.
+- `skysearch fly --no-browser` flies without opening the page.
 
 **Ctrl+C** during the flight makes the drone return and land; the program ends
 after the landing. Closing the terminal or a normal `kill` does the same.

@@ -11,6 +11,7 @@ import time
 from contextlib import contextmanager
 
 from skysearch.drone import DroneError
+from skysearch.flightlog import FlightLog
 from skysearch.planner import to_metres
 
 ARRIVED_WITHIN_M = 1.0
@@ -24,39 +25,55 @@ class StopRequested(Exception):
 
 
 class Flight:
-    def __init__(self, drone, plan, settings):
+    def __init__(self, drone, plan, settings, log=None):
         self.drone = drone
         self.plan = plan
         self.settings = settings
-        self.path = []  # recorded Telemetry, filled in after the flight
+        self.log = log or FlightLog(plan, settings)
         self.lines_flown = 0
         self.problem = None  # why the survey ended early, if it did
         self.stopped_by_user = False
         self._stop = threading.Event()
 
+    @property
+    def path(self):
+        return self.log.path
+
     def run(self):
+        self.drone.on_position = self.log.add
+        try:
+            self._run()
+        except BaseException as error:
+            if not isinstance(error, KeyboardInterrupt):
+                self.log.event(f"Problem: {error}")
+            raise
+        finally:
+            self.log.finish()
+
+    def _run(self):
+        self.log.event("Getting ready")
         self._prepare()
         with self._catch_stop_signals():
-            self.drone.start_recording()
             try:
                 say("Safety check again, then starting the motors ...")
+                self.log.event("Starting the motors")
                 self.drone.arm()
                 self._check_stop()
                 self._take_off()
                 self._fly_lines()
                 say("Survey finished. Returning ...")
+                self.log.event("Search finished, flying home")
             except StopRequested:
                 self._stop.clear()  # so that another Ctrl+C is noticed
                 self.problem = "stopped by you"
                 self.stopped_by_user = True
                 say("Stopping: the drone returns and lands. Please wait ...")
+                self.log.event("Stopped early, flying home")
             except Exception as error:  # Whatever went wrong, bring it home.
                 self.problem = str(error)
                 say(f"Problem: {error}. Returning ...")
-            try:
-                self._come_home()
-            finally:
-                self.path = self.drone.stop_recording()
+                self.log.event("Problem, flying home")
+            self._come_home()
 
     # --- Parts of the flight ---
 
@@ -77,6 +94,7 @@ class Flight:
     def _take_off(self):
         height = self.settings.height_m
         say(f"Taking off to {height:g} m ...")
+        self.log.event("Taking off")
         self.drone.take_off(height)
         self._wait(
             lambda: self.drone.telemetry.height_m >= height - 0.5,
@@ -86,7 +104,9 @@ class Flight:
     def _fly_lines(self):
         for number in range(self.plan.line_count):
             say(f"Line {number + 1} of {self.plan.line_count}")
+            self.log.event(f"Flying to line {number + 1}", number + 1)
             self._fly_to(2 * number)
+            self.log.event(f"Searching along line {number + 1}", number + 1)
             self._fly_to(2 * number + 1)
             self.lines_flown += 1
 
@@ -116,6 +136,7 @@ class Flight:
             try:
                 self.drone.disarm()  # The drone refuses this if it is flying.
                 say("The drone is on the ground. Motors are off.")
+                self.log.event("On the ground, motors off")
                 return
             except DroneError:
                 pass  # It is flying after all, so return as usual.
@@ -130,7 +151,13 @@ class Flight:
         distance = math.hypot(*self._position())
         limit = 120 + 3 * distance / self.settings.speed_m_s + 5 * self.settings.height_m
         deadline = time.monotonic() + limit
+        landing = False
         while self.drone.telemetry.armed:
+            height = self.drone.telemetry.height_m
+            above_home = math.hypot(*self._position()) < TAKEOFF_WITHIN_M
+            if not landing and above_home and height < self.settings.height_m - 0.5:
+                landing = True
+                self.log.event("Landing")
             if self._stop.is_set():
                 self._stop.clear()
                 say("Already returning. The program ends after landing.")
@@ -140,6 +167,7 @@ class Flight:
                 raise DroneError("The drone has not landed in time. Check it!")
             time.sleep(0.05)
         say("Landed. Motors are off.")
+        self.log.event("Landed, motors off")
 
     # --- Helpers ---
 

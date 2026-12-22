@@ -1,12 +1,15 @@
-"""Command line: `skysearch plan`, `fly`, `status` and `ground-test`."""
+"""Command line: `skysearch plan`, `fly`, `replay`, `status`, `ground-test`."""
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
 
 from skysearch.drone import Drone, DroneError
 from skysearch.flight import Flight
+from skysearch.flightlog import FlightLog
+from skysearch.live import LiveView, show_replay
 from skysearch.picture import draw_plan
 from skysearch.planner import make_plan
 from skysearch.report import make_report
@@ -15,6 +18,7 @@ from skysearch.settings import SettingsError, load_settings
 
 DEFAULT_ADDRESS = "tcp:127.0.0.1:5760"
 STOPPED = 130  # the usual exit code after Ctrl+C
+DEFAULT_RECORDING = "output/last_flight.json"
 DEFAULT_SETTINGS = "config/small_field.toml"
 
 
@@ -60,16 +64,51 @@ def fly(drone, options):
     """Fly the survey, return, land, then print a report and save a picture."""
     settings = read_settings(options)
     survey = make_plan(settings)
-    flight = Flight(drone, survey, settings)
-    flight.run()
+    log = FlightLog(survey, settings)
+    view = open_live_view(log, options.browser)
+    flight = Flight(drone, survey, settings, log)
+    try:
+        flight.run()
+    finally:
+        if view:
+            view.close()
     report = make_report(survey, settings, flight)
     print()
     print(report.text)
     save_picture(options.picture, draw_plan(survey, report.path, report.caption))
+    log.save(options.recording)
+    command = "uv run skysearch replay"
+    if options.recording != DEFAULT_RECORDING:
+        command += f" --recording {options.recording}"
+    print(f"Watch it again: {command}")
     if flight.stopped_by_user:
         return STOPPED
     if flight.problem:
         raise DroneError(f"The survey was not finished: {flight.problem}")
+
+
+def open_live_view(log, open_browser):
+    """Show the flight in the browser. Without it, the flight still works."""
+    try:
+        view = LiveView(log.snapshot)
+    except OSError as error:
+        print(f"The live map is not available: {error}")
+        return None
+    print(f"Live map: {view.url}")
+    if open_browser:
+        view.open_browser()
+    return view
+
+
+def replay(options):
+    """Show the last flight in the browser. Needs no drone."""
+    try:
+        data = json.loads(Path(options.recording).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise SettingsError("No saved flight yet. First run: skysearch fly") from error
+    except ValueError as error:
+        raise SettingsError(f"{options.recording} is damaged: {error}") from error
+    show_replay(data)
 
 
 def show(telemetry):
@@ -138,6 +177,10 @@ def make_parser():
     command.add_argument("--picture", default="output/plan.svg")
     command.set_defaults(run=plan)
 
+    command = commands.add_parser("replay", help="watch the last flight again")
+    command.add_argument("--recording", default=DEFAULT_RECORDING)
+    command.set_defaults(run=replay)
+
     for name, action, parents, text in [
         ("fly", fly, [survey], "fly the survey, return and land"),
         ("status", status, [], "show live telemetry"),
@@ -147,6 +190,11 @@ def make_parser():
         command.add_argument("--address", default=DEFAULT_ADDRESS)
         if name == "fly":
             command.add_argument("--picture", default="output/flight.svg")
+            command.add_argument("--recording", default=DEFAULT_RECORDING)
+            command.add_argument(
+                "--browser", action=argparse.BooleanOptionalAction, default=True,
+                help="open the live map in the browser, or not",
+            )
         command.set_defaults(run=with_drone(action))
     return parser
 

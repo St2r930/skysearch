@@ -3,8 +3,24 @@
 A project to build a search drone that surveys an area and looks for people
 with its camera.
 
-**Status: early setup.** The simulated drone starts and sends its position and
-battery level. The project cannot fly or detect anything yet.
+**Status: early.** The program connects to a simulated drone, shows its
+position and battery level, and can start and stop its motors on the ground.
+It cannot fly or detect anything yet.
+
+## Safety lock
+
+For now the program refuses to start the motors of anything except the
+simulator. The rule is "no clear yes means no":
+
+- Only `tcp:127.0.0.1:PORT` is allowed. USB, serial and other network
+  addresses are refused before anything is opened.
+- The drone must have the simulator-only setting `SIM_SPEEDUP`, and must not
+  report a real board ID or USB hardware. No answer or an unclear answer
+  counts as "no".
+- The check runs when connecting and again before every arm command.
+
+There is no option to turn it off. It protects against mistakes in this
+program only: other software can still arm a real drone.
 
 ## Plan
 

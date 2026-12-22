@@ -36,15 +36,20 @@ In one terminal, start the drone:
 ./scripts/start_sim.sh
 ```
 
-In a second terminal, print its position and battery:
+In a second terminal, watch its position and battery (stop with Ctrl+C):
 
 ```sh
-uv run scripts/check_sim.py
+uv run skysearch status
 ```
 
-The drone needs about 15 seconds to find its position. Stop the simulator with
-Ctrl+C. It may print `Connection refused` once if the simulator is still
-starting; the check then tries again.
+Or start and stop the simulated motors on the ground:
+
+```sh
+uv run skysearch ground-test
+```
+
+The drone needs some time after starting to find its position. Stop the
+simulator with Ctrl+C.
 
 ## Good to know
 

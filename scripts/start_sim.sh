@@ -1,6 +1,7 @@
 #!/bin/sh
 # Start the simulated drone. Stop it with Ctrl+C.
 # Every start is a fresh drone: saved settings are wiped.
+# Extra options go to the simulator, for example: --speedup 5
 set -e
 
 SITL_DIR="${SITL_DIR:-$HOME/ardupilot-sitl}"
@@ -19,9 +20,10 @@ fi
 
 # The simulator writes logs and settings to the current folder,
 # so run it outside this project.
-mkdir -p "$SITL_DIR/run"
-cd "$SITL_DIR/run"
+RUN_DIR="${RUN_DIR:-$SITL_DIR/run}"
+mkdir -p "$RUN_DIR"
+cd "$RUN_DIR"
 
-echo "Waiting for a program to connect to tcp:127.0.0.1:5760 ..."
+echo "Waiting for a program to connect (normally tcp:127.0.0.1:5760) ..."
 exec "$BINARY" --model quad --wipe --home "$HOME_POSITION" \
-    --defaults "$SOURCE/Tools/autotest/default_params/copter.parm"
+    --defaults "$SOURCE/Tools/autotest/default_params/copter.parm" "$@"

@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "A search drone that surveys an area and looks for people (work in progress)"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "pymavlink>=2.4.50",
+]
 
 [dependency-groups]
 dev = ["pytest>=8"]

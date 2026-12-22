@@ -3,7 +3,8 @@
 A project to build a search drone that surveys an area and looks for people
 with its camera.
 
-**Status: early setup. It cannot fly or detect anything yet.**
+**Status: early setup.** The simulated drone starts and sends its position and
+battery level. The project cannot fly or detect anything yet.
 
 ## Plan
 
@@ -21,3 +22,5 @@ version and packages.
 uv sync
 uv run pytest
 ```
+
+To build and start the simulated drone, see [docs/simulator.md](docs/simulator.md).

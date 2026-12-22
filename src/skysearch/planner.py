@@ -18,7 +18,6 @@ CLIMB_SPEED = 2.5
 DESCENT_SPEED = 1.5
 LANDING_SPEED = 0.5  # for the last LANDING_HEIGHT_M metres
 LANDING_HEIGHT_M = 10
-RETURN_HEIGHT_M = 15  # the drone climbs to at least this before returning
 RETURN_PAUSE_S = 5
 PAUSE_PER_WAYPOINT_S = 2  # rough guess: settling down at each point
 
@@ -35,6 +34,10 @@ class Plan:
     distance_m: float  # including the way there and back
     flight_time_s: float
     outside_m: float  # how far the lines go beyond the area's edge
+    unseen: tuple  # centres of small squares of ground the camera never sees
+    unseen_percent: float
+    unseen_square_m: float  # side of those small squares
+    view_along_m: float  # ground length that the camera sees
 
 
 def ground_width(height_m, field_of_view_deg):
@@ -46,7 +49,9 @@ def make_plan(settings):
     area = [_to_metres(corner, settings.takeoff) for corner in settings.area]
     _check_area(area)
     strip = ground_width(settings.height_m, settings.field_of_view_deg)
+    view_along = ground_width(settings.height_m, settings.field_of_view_along_deg)
     max_spacing = strip * (1 - settings.overlap)
+    inner = _inner_area(area, settings.edge_margin_m) if settings.keep_inside else None
 
     # The best direction is always along a line between two corners: that is
     # where the area is narrowest. Fewest lines wins, then the shortest route.
@@ -54,12 +59,13 @@ def make_plan(settings):
     for i, a in enumerate(area):
         for b in area[i + 1:]:
             angle = math.atan2(b[1] - a[1], b[0] - a[0])
-            lines, spacing = _survey_lines(area, angle, max_spacing)
+            lines, spacing = _survey_lines(area, angle, max_spacing, inner)
             routes += [(route, spacing) for route in _flying_orders(lines)]
     route, spacing = min(
         routes, key=lambda r: (len(r[0]), round(_round_trip(r[0]), 3))
     )
 
+    unseen, unseen_percent, square = _find_unseen(area, route, strip, view_along)
     return Plan(
         waypoints=tuple(_to_position(p, settings.takeoff) for p in route),
         route=tuple(route),
@@ -71,11 +77,18 @@ def make_plan(settings):
         distance_m=_round_trip(route),
         flight_time_s=_flight_time(route, settings.height_m, settings.speed_m_s),
         outside_m=_distance_outside(route, area),
+        unseen=tuple(unseen),
+        unseen_percent=unseen_percent,
+        unseen_square_m=square,
+        view_along_m=view_along,
     )
 
 
-def _survey_lines(area, angle, max_spacing):
-    """Cut the area into equal strips and put one flight line in each."""
+def _survey_lines(area, angle, max_spacing, inner=None):
+    """Cut the area into equal strips and put one flight line in each.
+
+    With `inner`, lines are shortened (and moved, if needed) to stay in it.
+    """
     turned = [_rotate(p, -angle) for p in area]  # now the lines are horizontal
     bottom = min(y for _, y in turned)
     width = max(y for _, y in turned) - bottom
@@ -84,10 +97,91 @@ def _survey_lines(area, angle, max_spacing):
     lines = []
     for i in range(count):
         low = bottom + i * spacing
-        left, right = _extent(turned, low, low + spacing)
         middle = low + spacing / 2
+        if inner is None:
+            left, right = _extent(turned, low, low + spacing)
+        else:
+            turned_inner = [_rotate(p, -angle) for p in inner]
+            middle = _move_into(middle, [y for _, y in turned_inner])
+            left, right = _extent(turned_inner, middle, middle)
         lines.append((_rotate((left, middle), angle), _rotate((right, middle), angle)))
     return lines, spacing
+
+
+def _move_into(value, values):
+    """The nearest value that is safely between the smallest and largest."""
+    low, high = min(values), max(values)
+    gap = min(0.1, (high - low) / 2)
+    return max(low + gap, min(high - gap, value))
+
+
+def _inner_area(area, margin):
+    """The part of the area that is at least `margin` from every edge.
+
+    Only for areas without dents. Then every straight line between two points
+    inside also stays inside, including the way home from any point.
+    """
+    if sum(a[0] * b[1] - b[0] * a[1] for a, b in _edges(area)) < 0:
+        area = area[::-1]  # make the corners run counter-clockwise
+    corners = zip(area, [*area[1:], *area[:1]], [*area[2:], *area[:2]])
+    if any(_side(a, b, c) < -1e-6 * math.dist(a, b) for a, b, c in corners):
+        raise SettingsError(
+            "keep_inside needs an area without dents. "
+            "Split the area into simpler parts, or set keep_inside = false."
+        )
+    inner = area
+    for a, b in _edges(area):
+        # Cut off everything closer than `margin` to this edge.
+        def depth(p, a=a, b=b):
+            return _side(a, b, p) / math.dist(a, b) - margin
+
+        kept = []
+        for p, q in _edges(inner):
+            dp, dq = depth(p), depth(q)
+            if dp >= 0:
+                kept.append(p)
+            if dp * dq < 0:
+                t = dp / (dp - dq)
+                kept.append((p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])))
+        inner = kept
+        if not inner:
+            raise SettingsError("The area is too small for this edge_margin_m")
+        if depth((0, 0)) < 0:
+            raise SettingsError(
+                "With keep_inside, takeoff must be inside the area and at least "
+                f"{margin:g} m from its edge."
+            )
+    return inner
+
+
+def _find_unseen(area, route, strip, view_along):
+    """Divide the area into small squares and find those no line sees.
+
+    Returns their centres, their share of the area, and the square size.
+    """
+    xs, ys = zip(*area)
+    square = max(0.5, math.sqrt((max(xs) - min(xs)) * (max(ys) - min(ys)) / 10_000))
+    lines = list(zip(route[::2], route[1::2]))
+    total, unseen = 0, []
+    for column in range(math.ceil((max(xs) - min(xs)) / square)):
+        for row in range(math.ceil((max(ys) - min(ys)) / square)):
+            p = (min(xs) + (column + 0.5) * square, min(ys) + (row + 0.5) * square)
+            if _is_inside(p, area):
+                total += 1
+                if not any(_sees(a, b, p, strip, view_along) for a, b in lines):
+                    unseen.append(p)
+    return unseen, 100 * len(unseen) / total, square
+
+
+def _sees(a, b, p, strip, view_along):
+    """Does the camera see p while flying from a to b?"""
+    length = math.dist(a, b)
+    along = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / length
+    across = abs(_side(a, b, p)) / length
+    return (
+        across <= strip / 2 + 1e-6
+        and -view_along / 2 - 1e-6 <= along <= length + view_along / 2 + 1e-6
+    )
 
 
 def _extent(area, low, high):
@@ -124,14 +218,14 @@ def _flight_time(route, height_m, speed):
     travel = sum(
         _leg_time(math.dist(a, b), speed) for a, b in zip(points, points[1:])
     )
-    return_height = max(height_m, RETURN_HEIGHT_M)
+    slow_part = min(height_m, LANDING_HEIGHT_M)
     return (
-        return_height / CLIMB_SPEED
+        height_m / CLIMB_SPEED
         + travel
         + len(route) * PAUSE_PER_WAYPOINT_S
         + RETURN_PAUSE_S
-        + (return_height - LANDING_HEIGHT_M) / DESCENT_SPEED
-        + LANDING_HEIGHT_M / LANDING_SPEED
+        + (height_m - slow_part) / DESCENT_SPEED
+        + slow_part / LANDING_SPEED
     )
 
 

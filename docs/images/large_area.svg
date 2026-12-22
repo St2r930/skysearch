@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 868" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1f2937">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d4ed8"/></marker></defs>
 <rect width="100%" height="100%" fill="#ffffff"/>
-<polyline points="168.2,568.1 644.8,654.5" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
-<polyline points="676.3,579.8 152.0,484.8" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
-<polyline points="135.7,401.5 707.8,505.2" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
-<polyline points="739.3,430.5 129.3,319.9" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
-<polyline points="176.4,248.1 770.7,355.8" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
-<polyline points="790.6,279.1 293.2,188.9" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
-<polyline points="409.9,129.7 687.4,180.0" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
+<polyline points="132.2,561.5 680.8,661.0" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
+<polyline points="712.3,586.3 115.9,478.2" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
+<polyline points="99.7,394.9 743.8,511.7" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
+<polyline points="775.3,437.0 93.3,313.4" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
+<polyline points="140.4,241.6 806.8,362.4" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
+<polyline points="826.6,285.6 257.2,182.4" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
+<polyline points="373.9,123.2 723.5,186.6" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="98.8" fill="none"/>
 <polygon points="191.5,612.5 131.8,306.1 519.7,109.4 788.2,292.3 620.3,690.2" fill="none" stroke="#b45309" stroke-width="3"/>
 <polyline points="109.4,709.0 168.2,568.1" stroke="#6b7280" stroke-width="2" stroke-dasharray="7 6" fill="none"/>
 <polyline points="687.4,180.0 109.4,709.0" stroke="#6b7280" stroke-width="2" stroke-dasharray="7 6" fill="none"/>
@@ -30,5 +30,5 @@
 <text x="860.0" y="32.0" text-anchor="middle" font-weight="bold">N</text>
 <path d="M860.0,38 l7,20 l-7,-5 l-7,5 z" fill="#1f2937"/>
 <text x="20.0" y="823.4" >20 m high · 7 lines · 1237 m · about 5.8 min</text>
-<text x="20.0" y="846.4" fill="#6b7280">Orange: area to search. Light blue: ground the camera sees.</text>
+<text x="20.0" y="846.4" fill="#6b7280">Orange: area to search. Light blue: ground the camera sees. Red: not seen.</text>
 </svg>

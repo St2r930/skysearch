@@ -13,7 +13,9 @@ class SettingsError(Exception):
 LIMITS = {
     "height_m": (2, 120),
     "speed_m_s": (0.5, 15),
+    "edge_margin_m": (0, 50),
     "field_of_view_deg": (10, 150),
+    "field_of_view_along_deg": (10, 150),
     "overlap": (0, 0.8),
 }
 
@@ -24,12 +26,15 @@ class SurveySettings:
     takeoff: tuple
     height_m: float
     speed_m_s: float
-    field_of_view_deg: float
+    keep_inside: bool
+    edge_margin_m: float  # only used with keep_inside
+    field_of_view_deg: float  # across the flight direction
+    field_of_view_along_deg: float
     overlap: float
 
 
-def load_settings(path, height_m=None):
-    """Read the file. `height_m`, if given, replaces the height in the file."""
+def load_settings(path, height_m=None, keep_inside=None):
+    """Read the file. The other arguments, if given, replace values in it."""
     try:
         with open(path, "rb") as file:
             data = tomllib.load(file)
@@ -43,13 +48,19 @@ def load_settings(path, height_m=None):
         raise SettingsError("camera must be a section: [camera]")
     if height_m is not None:
         data["height_m"] = height_m
-    _check_names(data, {"area", "takeoff", "height_m", "speed_m_s"})
-    _check_names(camera, {"field_of_view_deg", "overlap"})
+    if keep_inside is not None:
+        data["keep_inside"] = keep_inside
+    _check_names(data, {"area", "takeoff", "height_m", "speed_m_s",
+                        "keep_inside", "edge_margin_m"})
+    _check_names(camera, {"field_of_view_deg", "field_of_view_along_deg", "overlap"})
 
     area = data["area"]
     if not isinstance(area, list) or len(area) < 3:
         raise SettingsError("area needs at least 3 corners")
+    if not isinstance(data["keep_inside"], bool):
+        raise SettingsError("keep_inside must be true or false")
     return SurveySettings(
+        keep_inside=data["keep_inside"],
         area=tuple(_position(corner, "area corner") for corner in area),
         takeoff=_position(data["takeoff"], "takeoff"),
         **{

@@ -9,7 +9,7 @@ MARGIN = 60
 def draw_plan(plan):
     """Return the picture as SVG text. North is up."""
     points = [*plan.area, *plan.route, (0, 0)]
-    border = plan.strip_width_m / 2
+    border = max(plan.strip_width_m, plan.view_along_m) / 2
     left = min(x for x, _ in points) - border
     right = max(x for x, _ in points) + border
     bottom = min(y for _, y in points) - border
@@ -40,9 +40,19 @@ def draw_plan(plan):
     ]
     # What the camera sees along each line. Overlaps look darker.
     for a, b in zip(plan.route[::2], plan.route[1::2]):
+        extra = plan.view_along_m / 2 / math.dist(a, b)
+        ahead = ((b[0] - a[0]) * extra, (b[1] - a[1]) * extra)
+        ends = [(a[0] - ahead[0], a[1] - ahead[1]), (b[0] + ahead[0], b[1] + ahead[1])]
         parts.append(
-            f'<polyline points="{path([a, b])}" stroke="#60a5fa" stroke-opacity="0.25" '
+            f'<polyline points="{path(ends)}" stroke="#60a5fa" stroke-opacity="0.25" '
             f'stroke-width="{plan.strip_width_m * scale:.1f}" fill="none"/>'
+        )
+    side = plan.unseen_square_m
+    for x, y in plan.unseen:
+        px, py = place((x - side / 2, y + side / 2)).split(",")
+        parts.append(
+            f'<rect class="unseen" x="{px}" y="{py}" width="{side * scale:.1f}" '
+            f'height="{side * scale:.1f}" fill="#dc2626"/>'
         )
     parts.append(
         f'<polygon points="{path(plan.area)}" fill="none" stroke="#b45309" '
@@ -97,7 +107,7 @@ def draw_plan(plan):
     parts.append(text(20, map_height + 5, caption))
     parts.append(text(
         20, map_height + 28,
-        "Orange: area to search. Light blue: ground the camera sees.",
+        "Orange: area to search. Light blue: ground the camera sees. Red: not seen.",
         'fill="#6b7280"',
     ))
     parts.append("</svg>\n")

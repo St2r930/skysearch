@@ -1,0 +1,32 @@
+# A small field, 30 x 30 m. All corners are [latitude, longitude].
+
+# The area to search: 3 or more corners, in order around the edge.
+# This example is at the simulator's start point.
+area = [
+    [-35.3633060, 149.1651749],
+    [-35.3630362, 149.1651749],
+    [-35.3630362, 149.1655057],
+    [-35.3633060, 149.1655057],
+]
+
+# Where the drone starts and lands: 5 m from two edges of the field.
+takeoff = [-35.363261, 149.165230]
+
+# Height above the takeoff point. The drone also returns home at this height.
+# To try another height: --height 6
+height_m = 8
+# Also used for the flight home.
+speed_m_s = 2.5
+
+# true: the whole route stays inside the area, this far from its edge.
+# The margin leaves room for GPS errors, which can be a few metres.
+keep_inside = true
+edge_margin_m = 2
+
+[camera]
+# PLACEHOLDERS: replace both angles when the real camera is known.
+# How wide the camera sees across the flight direction, and along it.
+field_of_view_deg = 62
+field_of_view_along_deg = 48
+# How much neighbouring strips share, so no ground is missed (0.2 = 20%).
+overlap = 0.2

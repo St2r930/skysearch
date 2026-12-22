@@ -7,25 +7,33 @@ with its camera.
 position and battery level, and can start and stop its motors on the ground.
 It can also plan a survey route. It cannot fly or detect anything yet.
 
-![Planned route over an example area](docs/images/plan.svg)
+![Planned route over a small field](docs/images/small_field.svg)
 
 ## Route planner
 
 ```sh
-uv run skysearch plan               # uses config/survey.toml
-uv run skysearch plan --height 12   # try another height
+uv run skysearch plan                                     # 30 x 30 m field
+uv run skysearch plan --settings config/large_area.toml   # larger example
+uv run skysearch plan --height 6                          # try another height
 ```
 
 This prints the number of lines, the distance and the estimated flight time,
 and saves a picture to `output/plan.svg`.
 
 - **Line spacing** comes from the height and the camera's field of view, with
-  20% overlap. The field of view is a placeholder until the camera is known.
+  20% overlap. The camera angles are placeholders until the camera is known.
 - **Direction:** the lines run the way that needs the fewest of them, so the
   drone turns as little as possible.
-- **Past the edge:** lines go slightly outside the area so that slanted edges
-  are covered. In areas with deep dents they also cross the dent. The summary
-  says how far outside the route goes.
+- **Staying inside:** with `keep_inside = true` the whole planned route,
+  including the way there and back, stays inside the area with a margin. If the
+  camera then misses ground near the edges, the summary says how much and the
+  picture shows it in red. This works only for areas without dents.
+- **Past the edge:** with `keep_inside = false` lines go slightly outside the
+  area so that slanted edges are covered, and cross any dents. The summary says
+  how far outside the route goes.
+
+![Planned route over the larger example area](docs/images/large_area.svg)
+
 - **Assumptions:** flat ground, a camera pointing straight down with its wide
   side across the flight direction, and no wind. The time is an estimate that
   has not been compared with a flight yet.

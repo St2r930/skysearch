@@ -14,14 +14,18 @@ from skysearch.picture import draw_plan
 from skysearch.planner import ground_width, make_plan
 from skysearch.settings import SettingsError, SurveySettings, load_settings
 
-EXAMPLE = Path(__file__).parent.parent / "config/survey.toml"
+CONFIG = Path(__file__).parent.parent / "config"
+EXAMPLE = CONFIG / "large_area.toml"
+SMALL_FIELD = CONFIG / "small_field.toml"
 TAKEOFF = (-35.363261, 149.165230)
 
 
-def settings_for(corners_m, height_m=10.0):
+def settings_for(corners_m, height_m=10.0, keep_inside=False, margin=0.0):
     """Settings for an area given in metres east and north of takeoff."""
     area = tuple(planner._to_position(corner, TAKEOFF) for corner in corners_m)
-    return SurveySettings(area, TAKEOFF, height_m, 5.0, 62.0, 0.2)
+    return SurveySettings(
+        area, TAKEOFF, height_m, 5.0, keep_inside, margin, 62.0, 48.0, 0.2
+    )
 
 
 def random_shape(seed):
@@ -70,6 +74,7 @@ def test_every_spot_is_seen(shape):
     assert checked > 50
     for corner in plan.area:
         assert is_seen(corner, plan)
+    assert plan.unseen == ()
 
 
 @pytest.mark.parametrize("shape", SHAPES.values(), ids=SHAPES)
@@ -116,6 +121,76 @@ def test_reports_leaving_the_area():
     assert make_plan(settings_for(SHAPES["U shape"])).outside_m > 5
 
 
+# --- Staying inside the area ---
+
+
+def smallest_gap_to_edge(plan):
+    """Check the whole flight, with the way there and back, every 0.2 m."""
+    points = [(0, 0), *plan.route, (0, 0)]
+    gaps = []
+    for a, b in zip(points, points[1:]):
+        steps = math.ceil(math.dist(a, b) / 0.2)
+        for i in range(steps + 1):
+            p = tuple(u + (v - u) * i / steps for u, v in zip(a, b))
+            assert planner._is_inside(p, plan.area)
+            gaps.append(
+                min(planner._distance_to_segment(p, *e) for e in planner._edges(plan.area))
+            )
+    return min(gaps)
+
+
+def test_small_field_stays_inside_and_sees_everything():
+    settings = load_settings(SMALL_FIELD)
+    assert (settings.height_m, settings.speed_m_s) == (8, 2.5)
+    plan = make_plan(settings)
+    xs, ys = zip(*plan.area)
+    assert max(xs) - min(xs) == pytest.approx(30, abs=0.1)
+    assert max(ys) - min(ys) == pytest.approx(30, abs=0.1)
+    assert smallest_gap_to_edge(plan) >= 2 - 0.01
+    assert plan.unseen == ()
+
+
+@pytest.mark.parametrize("seed", range(20))
+@pytest.mark.parametrize("height", [3, 8, 20])
+def test_random_areas_without_dents_stay_inside(seed, height):
+    rng = random.Random(seed)
+    count = rng.randint(3, 8)
+    # Points on a stretched circle around takeoff never make a dent.
+    corners = [
+        (50 * math.cos(a), 25 * math.sin(a))
+        for i in range(count)
+        for a in [2 * math.pi * (i + rng.uniform(-0.2, 0.2)) / count]
+    ]
+    if seed % 2:
+        corners.reverse()  # both directions around the edge must work
+    plan = make_plan(settings_for(corners, height, keep_inside=True, margin=2))
+    assert smallest_gap_to_edge(plan) >= 2 - 0.01
+
+
+def test_reports_ground_that_is_not_seen():
+    # 3 m high sees only 1.3 m ahead, but the lines stop 5 m before the edge.
+    field = [(-10, -10), (30, -10), (30, 30), (-10, 30)]
+    plan = make_plan(settings_for(field, 3, keep_inside=True, margin=5))
+    # Seen: 32.67 m along the lines and 30 to 33.6 m across them, of 40 x 40 m.
+    assert 100 * (1 - 32.67 * 33.7 / 1600) < plan.unseen_percent
+    assert plan.unseen_percent < 100 * (1 - 32.67 * 30 / 1600) + 1
+    assert draw_plan(plan).count('class="unseen"') == len(plan.unseen)
+
+
+@pytest.mark.parametrize(
+    ("corners", "margin", "reason"),
+    [
+        ([(-9, -9), (60, -9), (60, 9), (9, 9), (9, 60), (-9, 60)], 2, "without dents"),
+        ([(5, 5), (50, 5), (50, 50), (5, 50)], 0, "takeoff must be inside"),
+        ([(-1, -1), (50, -1), (50, 50), (-1, 50)], 2, "at least 2 m"),
+        ([(-5, -5), (5, -5), (5, 5), (-5, 5)], 6, "too small|takeoff"),
+    ],
+)
+def test_impossible_keep_inside_is_refused(corners, margin, reason):
+    with pytest.raises(SettingsError, match=reason):
+        make_plan(settings_for(corners, keep_inside=True, margin=margin))
+
+
 # --- Mistakes in the settings ---
 
 
@@ -143,6 +218,7 @@ def test_bad_area_is_refused(corners, reason):
         ("height_m = 20", "", "Missing setting: height_m"),
         ("height_m = 20", "height_m = 20\nhieght = 3", "Unknown setting: hieght"),
         ("overlap = 0.2", "overlap = 1", "overlap must be"),
+        ("keep_inside = false", "keep_inside = 1", "keep_inside must be"),
         ("takeoff = [", "takeoff = [200, ", "takeoff must be"),
         ("speed_m_s = 5", "speed_m_s =", "not valid TOML"),
     ],
@@ -169,6 +245,14 @@ def test_plan_command_prints_a_summary_and_saves_a_picture(tmp_path, capsys):
     assert re.search(r"Total distance: +\d+ m", printed)
     assert re.search(r"Flight time: +about \d+ min", printed)
     ElementTree.fromstring(picture.read_text())  # fails if it is not valid
+
+
+def test_plan_command_says_if_ground_is_not_seen(tmp_path, capsys):
+    arguments = ["plan", "--picture", str(tmp_path / "plan.svg"), "--settings"]
+    assert main([*arguments, str(SMALL_FIELD)]) == 0
+    assert "sees the whole area" in capsys.readouterr().out
+    assert main([*arguments, str(SMALL_FIELD), "--height", "2"]) == 0
+    assert "NOT SEEN" in capsys.readouterr().out
 
 
 def test_missing_settings_file_gives_an_error(capsys):

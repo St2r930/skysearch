@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 950" font-family="Helvetica, Arial, sans-serif" font-size="15" fill="#1f2937">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d4ed8"/></marker></defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<polyline points="123.9,671.5 776.0,671.5" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="189.3" fill="none"/>
+<polyline points="776.0,523.8 123.9,523.8" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="189.3" fill="none"/>
+<polyline points="123.9,376.2 776.0,376.2" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="189.3" fill="none"/>
+<polyline points="776.0,228.5 123.9,228.5" stroke="#60a5fa" stroke-opacity="0.25" stroke-width="189.3" fill="none"/>
+<polygon points="154.6,745.4 154.6,154.6 745.3,154.6 745.3,745.4" fill="none" stroke="#b45309" stroke-width="3"/>
+<polyline points="253.0,646.8 194.0,671.5" stroke="#6b7280" stroke-width="2" stroke-dasharray="7 6" fill="none"/>
+<polyline points="194.0,228.5 253.0,646.8" stroke="#6b7280" stroke-width="2" stroke-dasharray="7 6" fill="none"/>
+<polyline points="194.0,671.5 705.9,671.5 705.9,523.8 194.0,523.8 194.0,376.2 705.9,376.2 705.9,228.5 194.0,228.5" stroke="#1d4ed8" stroke-width="2.5" fill="none"/>
+<polyline points="194.0,671.5 450.0,671.5 705.9,671.5" stroke="none" fill="none" stroke-width="2.5" marker-mid="url(#arrow)"/>
+<polyline points="705.9,523.8 450.0,523.8 194.0,523.8" stroke="none" fill="none" stroke-width="2.5" marker-mid="url(#arrow)"/>
+<polyline points="194.0,376.2 450.0,376.2 705.9,376.2" stroke="none" fill="none" stroke-width="2.5" marker-mid="url(#arrow)"/>
+<polyline points="705.9,228.5 450.0,228.5 194.0,228.5" stroke="none" fill="none" stroke-width="2.5" marker-mid="url(#arrow)"/>
+<circle cx="194.0" cy="671.5" r="7" fill="#1d4ed8"/>
+<text x="205.0" y="691.5" font-weight="bold" stroke="#ffffff" stroke-width="4" paint-order="stroke">Start</text>
+<circle cx="194.0" cy="228.5" r="7" fill="#1d4ed8"/>
+<text x="205.0" y="248.5" font-weight="bold" stroke="#ffffff" stroke-width="4" paint-order="stroke">End</text>
+<circle cx="253.0" cy="646.8" r="7" fill="#15803d"/>
+<text x="264.0" y="666.8" font-weight="bold" stroke="#ffffff" stroke-width="4" paint-order="stroke">Takeoff and landing</text>
+<path d="M20,873.0 v10 M20,878.0 h196.9 m0,-5 v10" stroke="#1f2937" stroke-width="2" fill="none"/>
+<text x="224.9" y="883.0" >10 m</text>
+<text x="859.9" y="32.0" text-anchor="middle" font-weight="bold">N</text>
+<path d="M859.9,38 l7,20 l-7,-5 l-7,5 z" fill="#1f2937"/>
+<text x="20.0" y="905.0" >8 m high · 4 lines · 151 m · about 1.8 min</text>
+<text x="20.0" y="928.0" fill="#6b7280">Orange: area to search. Light blue: ground the camera sees. Red: not seen.</text>
+</svg>

@@ -1,5 +1,6 @@
 """Connection to the drone: live telemetry, heartbeat, and safe arming."""
 
+import math
 import threading
 import time
 from collections import deque
@@ -155,6 +156,29 @@ class Drone:
         self._wait_until(
             lambda: self.telemetry.mode == name, self._timeout_s, f"mode {name}"
         )
+
+    def set_parameter(self, name, value):
+        """Change one ArduCopter setting and check that the drone took it."""
+        reply = self._ask(
+            self._link.mav.param_set_send,
+            (*self._target, name.encode(), value, mavlink.MAV_PARAM_TYPE_REAL32),
+            lambda m: m.get_type() == "PARAM_VALUE" and m.param_id == name,
+        )
+        if reply is None:
+            raise DroneError(f"The drone did not confirm the setting {name}")
+        if not math.isclose(reply.param_value, value, rel_tol=1e-5, abs_tol=1e-5):
+            raise DroneError(
+                f"The drone kept {name} at {reply.param_value:g}, not {value:g}"
+            )
+
+    def set_return(self, height_m, speed_m_s):
+        """Height and speed for flying home.
+
+        ArduCopter's own values are at least 15 m and up to 10 m/s. The drone
+        never goes down before returning: if it is higher, it stays higher.
+        """
+        self.set_parameter("RTL_ALT_M", height_m)
+        self.set_parameter("RTL_SPEED_MS", speed_m_s)
 
     def arm(self):
         """Start the motors. The safety check runs again first."""

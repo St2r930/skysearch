@@ -32,11 +32,16 @@ class FlightLog:
             if not self._finished:
                 self._path.append(telemetry)
 
-    def event(self, text, line=None):
-        """Say in simple words what the drone is doing from now on."""
+    def event(self, text, line=None, problem=None):
+        """Say in simple words what the drone is doing from now on.
+
+        problem: what went wrong. The page keeps showing it.
+        """
         with self._lock:
             clock = self._path[-1].clock_s if self._path else 0
-            self._events.append({"t": clock, "text": text, "line": line})
+            self._events.append({
+                "t": clock, "text": text, "line": line, "problem": problem,
+            })
 
     def finish(self):
         with self._lock:

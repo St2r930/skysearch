@@ -13,7 +13,10 @@ from skysearch.safety import check_address, check_simulator_answers
 mavlink = mavutil.mavlink
 
 HEARTBEAT_PERIOD_S = 1.0
-LINK_LOST_AFTER_S = 3.0
+LINK_LOST_AFTER_S = 3.0  # when this program notices
+DRONE_NOTICES_AFTER_S = 5  # when the drone notices, on its own clock
+OUR_SYSTEM_ID = 255  # the drone's lost-link protection listens for this number
+VIEWER_SYSTEM_ID = 254  # any other number, so a viewer never counts as our link
 READY_FOR_S = 2.0
 
 
@@ -39,6 +42,7 @@ class Telemetry:
     battery_volts: float | None = None
     battery_percent: int | None = None
     battery_used_mah: int | None = None  # since the drone was switched on
+    target: tuple | None = None  # (latitude, longitude) it is flying to
 
 
 class _Waiter:
@@ -50,12 +54,15 @@ class _Waiter:
         self.arrived = threading.Event()
 
 
-class Drone:
-    """One connected drone.
+class Listener:
+    """Reads what a drone says. It has no commands and sends no heartbeat.
 
-    A background thread reads messages and sends our heartbeat, so telemetry
-    stays fresh while the main program is busy.
+    The only thing it ever sends is a request for telemetry. A background
+    thread reads messages, so telemetry stays fresh.
     """
+
+    system_id = VIEWER_SYSTEM_ID
+    _heartbeat_period_s = None  # None: the usual one
 
     def __init__(self, address, timeout_s=5.0):
         check_address(address)
@@ -65,6 +72,8 @@ class Drone:
         self._target = None  # (system ID, component ID) of the autopilot
         self._waiters = []
         self.on_position = None  # called with Telemetry for every new position
+        self.on_change = None  # called with (Telemetry, text or None) for all news
+        self.radio_off = False  # for tests: nothing gets out, nothing comes in
         self._texts = deque(maxlen=5)  # the drone's latest text messages
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
@@ -72,7 +81,7 @@ class Drone:
         try:
             # Never reconnect automatically: another drone could answer.
             self._link = mavutil.mavlink_connection(
-                address, source_system=255, autoreconnect=False, retries=1
+                address, source_system=self.system_id, autoreconnect=False, retries=1
             )
         except OSError as error:
             raise DroneError(f"Cannot connect to {address}: {error}") from error
@@ -81,7 +90,7 @@ class Drone:
         self._thread.start()
         try:
             self._wait_until(lambda: self._target is not None, 30, "a heartbeat")
-            self.check_is_simulator()
+            self._after_connecting()
             self._send(
                 self._link.mav.request_data_stream_send,
                 *self._target, mavlink.MAV_DATA_STREAM_ALL, 4, 1,
@@ -113,6 +122,128 @@ class Drone:
         last = self._last_heartbeat
         return last is None or time.monotonic() - last > LINK_LOST_AFTER_S
 
+    @property
+    def link_closed(self):
+        """The connection has ended for good. It is never opened again."""
+        return not self._thread.is_alive()
+
+    # --- Internals ---
+
+    def _after_connecting(self):
+        """For Drone: checks before anything else happens."""
+
+    def _send_heartbeat(self):
+        """Nothing here on purpose: only the flight program sends heartbeats."""
+
+    def _send(self, send, *arguments):
+        if self.radio_off:
+            return
+        try:
+            with self._send_lock:
+                send(*arguments)
+        except OSError as error:
+            raise DroneError(f"Connection lost: {error}") from error
+
+    def _wait_until(self, condition, timeout_s, description):
+        deadline = time.monotonic() + timeout_s
+        while not condition():
+            if not self._thread.is_alive():
+                raise DroneError(f"Connection lost while waiting for {description}")
+            if time.monotonic() > deadline:
+                raise DroneError(f"Timed out waiting for {description}")
+            time.sleep(0.05)
+
+    def _on_closed(self):
+        raise ConnectionError("the other side closed the connection")
+
+    def _run(self):
+        """Background thread: read messages, and send heartbeats if we do that."""
+        next_heartbeat = 0.0
+        try:
+            while not self._stop.is_set():
+                if time.monotonic() >= next_heartbeat:
+                    self._send_heartbeat()
+                    next_heartbeat = time.monotonic() + (
+                        self._heartbeat_period_s or HEARTBEAT_PERIOD_S
+                    )
+                message = self._link.recv_match(blocking=True, timeout=0.2)
+                if message is not None and not self.radio_off:
+                    self._handle(message)
+        except (OSError, DroneError):
+            pass  # The link is gone: telemetry stops and link_lost becomes true.
+
+    def _handle(self, message):
+        kind = message.get_type()
+        sender = (message.get_srcSystem(), message.get_srcComponent())
+        if (
+            self._target is None
+            and kind == "HEARTBEAT"
+            and message.autopilot == mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
+        ):
+            self._target = sender
+        if sender != self._target:
+            return  # Not from our drone.
+
+        changes = {}
+        if kind == "HEARTBEAT":
+            armed = message.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+            changes = {
+                "mode": mavutil.mode_mapping_acm.get(message.custom_mode, "UNKNOWN"),
+                "armed": bool(armed),
+            }
+        elif kind == "GLOBAL_POSITION_INT" and (message.lat or message.lon):
+            changes = {
+                "latitude": message.lat / 1e7,
+                "longitude": message.lon / 1e7,
+                "height_m": message.relative_alt / 1000,
+                "heading_deg": message.hdg / 100,
+                "speed_m_s": math.hypot(message.vx, message.vy) / 100,
+                "clock_s": message.time_boot_ms / 1000,
+            }
+        elif kind == "POSITION_TARGET_GLOBAL_INT":
+            changes = {"target": (message.lat_int / 1e7, message.lon_int / 1e7)}
+        elif kind == "GPS_RAW_INT":
+            changes = {"satellites": message.satellites_visible}
+        elif kind == "EKF_STATUS_REPORT":
+            good = message.flags & mavlink.EKF_POS_HORIZ_ABS
+            guessing = message.flags & mavlink.EKF_CONST_POS_MODE
+            changes = {"position_good": bool(good and not guessing)}
+        elif kind == "BATTERY_STATUS" and message.id == 0:
+            changes = {"battery_used_mah": message.current_consumed}
+        elif kind == "STATUSTEXT":
+            self._texts.append(message.text)
+        elif kind == "SYS_STATUS":
+            ready = (
+                message.onboard_control_sensors_health
+                & mavlink.MAV_SYS_STATUS_PREARM_CHECK
+            )
+            changes = {
+                "battery_volts": message.voltage_battery / 1000,
+                "battery_percent": message.battery_remaining,
+                "ready_to_arm": bool(ready),
+            }
+        with self._lock:
+            self._telemetry = replace(self._telemetry, **changes)
+            for waiter in self._waiters:
+                if waiter.message is None and waiter.matches(message):
+                    waiter.message = message
+                    waiter.arrived.set()
+            telemetry = self._telemetry
+        if kind == "HEARTBEAT":
+            # Only now: when the link counts as good, the mode is already new.
+            self._last_heartbeat = time.monotonic()
+        if self.on_position and "latitude" in changes:
+            self.on_position(telemetry)
+        text = message.text if kind == "STATUSTEXT" else None
+        if self.on_change and (changes or text):
+            self.on_change(telemetry, text)
+
+
+class Drone(Listener):
+    """A drone that we also command. Sends our heartbeat all the time."""
+
+    system_id = OUR_SYSTEM_ID
+
     # --- What we can ask the drone to do ---
 
     def check_is_simulator(self):
@@ -133,6 +264,9 @@ class Drone:
             lambda m: m.get_type() == "AUTOPILOT_VERSION",
         )
         check_simulator_answers(parameter and parameter.param_value, version)
+        # A simulator may run faster than real time. The drone counts seconds
+        # on its own clock, so our heartbeat has to keep up with it.
+        self._heartbeat_period_s = HEARTBEAT_PERIOD_S / max(1, parameter.param_value)
 
     def get_ready(self):
         """Wait until the drone has started up, then prepare it for flying.
@@ -198,6 +332,17 @@ class Drone:
         """
         self.set_parameter("RTL_ALT_M", height_m)
         self.set_parameter("RTL_SPEED_MS", speed_m_s)
+
+    def set_lost_link_return(self):
+        """If our heartbeat stops, the drone itself flies home and lands.
+
+        ArduCopter's own value is "do nothing". Without a good position it
+        lands on the spot, because it cannot find the way home.
+        """
+        self.set_parameter("MAV_GCS_SYSID", OUR_SYSTEM_ID)
+        self.set_parameter("MAV_GCS_SYSID_HI", 0)  # only this one number counts
+        self.set_parameter("FS_GCS_TIMEOUT", DRONE_NOTICES_AFTER_S)
+        self.set_parameter("FS_GCS_ENABLE", 1)  # 1: fly home
 
     def arm(self):
         """Start the motors. The safety check runs again first."""
@@ -274,98 +419,12 @@ class Drone:
             with self._lock:
                 self._waiters.remove(waiter)
 
-    def _send(self, send, *arguments):
-        try:
-            with self._send_lock:
-                send(*arguments)
-        except OSError as error:
-            raise DroneError(f"Connection lost: {error}") from error
+    def _after_connecting(self):
+        self.check_is_simulator()
 
-    def _wait_until(self, condition, timeout_s, description):
-        deadline = time.monotonic() + timeout_s
-        while not condition():
-            if not self._thread.is_alive():
-                raise DroneError(f"Connection lost while waiting for {description}")
-            if time.monotonic() > deadline:
-                raise DroneError(f"Timed out waiting for {description}")
-            time.sleep(0.05)
-
-    def _on_closed(self):
-        raise ConnectionError("the other side closed the connection")
-
-    def _run(self):
-        """Background thread: send heartbeats and read messages."""
-        next_heartbeat = 0.0
-        try:
-            while not self._stop.is_set():
-                if time.monotonic() >= next_heartbeat:
-                    self._send(
-                        self._link.mav.heartbeat_send,
-                        mavlink.MAV_TYPE_GCS, mavlink.MAV_AUTOPILOT_INVALID,
-                        0, 0, mavlink.MAV_STATE_ACTIVE,
-                    )
-                    next_heartbeat = time.monotonic() + HEARTBEAT_PERIOD_S
-                message = self._link.recv_match(blocking=True, timeout=0.2)
-                if message is not None:
-                    self._handle(message)
-        except (OSError, DroneError):
-            pass  # The link is gone: telemetry stops and link_lost becomes true.
-
-    def _handle(self, message):
-        kind = message.get_type()
-        sender = (message.get_srcSystem(), message.get_srcComponent())
-        if (
-            self._target is None
-            and kind == "HEARTBEAT"
-            and message.autopilot == mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA
-        ):
-            self._target = sender
-        if sender != self._target:
-            return  # Not from our drone.
-
-        changes = {}
-        if kind == "HEARTBEAT":
-            self._last_heartbeat = time.monotonic()
-            armed = message.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED
-            changes = {
-                "mode": mavutil.mode_mapping_acm.get(message.custom_mode, "UNKNOWN"),
-                "armed": bool(armed),
-            }
-        elif kind == "GLOBAL_POSITION_INT" and (message.lat or message.lon):
-            changes = {
-                "latitude": message.lat / 1e7,
-                "longitude": message.lon / 1e7,
-                "height_m": message.relative_alt / 1000,
-                "heading_deg": message.hdg / 100,
-                "speed_m_s": math.hypot(message.vx, message.vy) / 100,
-                "clock_s": message.time_boot_ms / 1000,
-            }
-        elif kind == "GPS_RAW_INT":
-            changes = {"satellites": message.satellites_visible}
-        elif kind == "EKF_STATUS_REPORT":
-            good = message.flags & mavlink.EKF_POS_HORIZ_ABS
-            guessing = message.flags & mavlink.EKF_CONST_POS_MODE
-            changes = {"position_good": bool(good and not guessing)}
-        elif kind == "BATTERY_STATUS" and message.id == 0:
-            changes = {"battery_used_mah": message.current_consumed}
-        elif kind == "STATUSTEXT":
-            self._texts.append(message.text)
-        elif kind == "SYS_STATUS":
-            ready = (
-                message.onboard_control_sensors_health
-                & mavlink.MAV_SYS_STATUS_PREARM_CHECK
-            )
-            changes = {
-                "battery_volts": message.voltage_battery / 1000,
-                "battery_percent": message.battery_remaining,
-                "ready_to_arm": bool(ready),
-            }
-        with self._lock:
-            self._telemetry = replace(self._telemetry, **changes)
-            for waiter in self._waiters:
-                if waiter.message is None and waiter.matches(message):
-                    waiter.message = message
-                    waiter.arrived.set()
-            telemetry = self._telemetry
-        if self.on_position and "latitude" in changes:
-            self.on_position(telemetry)
+    def _send_heartbeat(self):
+        self._send(
+            self._link.mav.heartbeat_send,
+            mavlink.MAV_TYPE_GCS, mavlink.MAV_AUTOPILOT_INVALID,
+            0, 0, mavlink.MAV_STATE_ACTIVE,
+        )

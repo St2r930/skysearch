@@ -50,9 +50,28 @@ uv run skysearch replay
 **Ctrl+C** during the flight makes the drone return and land; the program ends
 after the landing. Closing the terminal or a normal `kill` does the same.
 
-**Not handled yet:** if the program is killed by force or the computer stops,
-the simulated drone stays in the air. Low battery, a lost link, a fence and
-pilot takeover are the next step.
+### When something goes wrong
+
+**Lost link:** the program sends the drone a heartbeat every second. If the
+drone hears none for 5 seconds, it flies home and lands by itself. If the link
+comes back, the flight home goes on; the search never restarts. To cause this
+in a separate simulator and watch it on the map:
+
+```sh
+uv run skysearch demo link
+```
+
+To look at any flight from a separate, view-only program, start this in
+another terminal and fly with `skysearch fly --no-browser`:
+
+```sh
+uv run skysearch watch
+```
+
+It keeps working without the flight program. It sends no heartbeat, so the
+drone does not mistake it for the flight program.
+
+**Not handled yet:** low battery, bad GPS, a fence and pilot takeover.
 
 ## Route planner
 

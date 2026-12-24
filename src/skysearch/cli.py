@@ -1,11 +1,13 @@
-"""Command line: `skysearch plan`, `fly`, `replay`, `status`, `ground-test`."""
+"""Command line: `skysearch plan`, `fly`, `watch`, `demo`, `replay` and more."""
 
 import argparse
 import json
+import signal
 import sys
 import time
 from pathlib import Path
 
+from skysearch import demo, watch
 from skysearch.drone import Drone, DroneError
 from skysearch.flight import Flight
 from skysearch.flightlog import FlightLog
@@ -17,6 +19,7 @@ from skysearch.safety import SafetyError
 from skysearch.settings import SettingsError, load_settings
 
 DEFAULT_ADDRESS = "tcp:127.0.0.1:5760"
+VIEWER_ADDRESS = "tcp:127.0.0.1:5762"  # the simulator's second connection
 STOPPED = 130  # the usual exit code after Ctrl+C
 DEFAULT_RECORDING = "output/last_flight.json"
 DEFAULT_SETTINGS = "config/small_field.toml"
@@ -62,10 +65,14 @@ def save_picture(path, svg):
 
 def fly(drone, options):
     """Fly the survey, return, land, then print a report and save a picture."""
+    if options.allow_failures:  # only `skysearch demo` uses this
+        signal.signal(signal.SIGUSR1, lambda *_: setattr(drone, "radio_off", True))
+        signal.signal(signal.SIGUSR2, lambda *_: setattr(drone, "radio_off", False))
     settings = read_settings(options)
     survey = make_plan(settings)
     log = FlightLog(survey, settings)
-    view = open_live_view(log, options.browser)
+    # In a demo the separate viewer shows the page, so do not open a second one.
+    view = None if options.allow_failures else open_live_view(log, options.browser)
     flight = Flight(drone, survey, settings, log)
     try:
         flight.run()
@@ -98,6 +105,71 @@ def open_live_view(log, open_browser):
     if open_browser:
         view.open_browser()
     return view
+
+
+def watch_only(options):
+    """Show the drone from a separate program that can only look."""
+    settings = read_settings(options)
+    survey = make_plan(settings)
+    log = FlightLog(survey, settings)
+    log.event("Waiting for a flight")
+    watcher = watch.Watcher(survey, settings, log)
+    view = open_live_view(log, options.browser)
+    print("View only. Waiting for a flight. Press Ctrl+C to close.", flush=True)
+    listener = None
+    try:
+        listener = watch.connect(options.address, log, watcher)
+        print("Connected to the drone.", flush=True)
+        while True:
+            time.sleep(1)
+    finally:
+        if listener:
+            listener.close()
+        if view:
+            view.close(wait_s=0)
+
+
+def run_demo(options):
+    """Cause one failure in a simulator of its own and show it on the map."""
+    failure = demo.FAILURES[options.failure]()
+    settings = read_settings(options)
+    survey = make_plan(settings)
+    log = FlightLog(survey, settings)
+    log.event("Getting ready")
+    watcher = watch.Watcher(survey, settings, log)
+    folder = Path("output/demo")
+    recording = folder / f"{options.failure}.json"
+    flight_options = [
+        "--settings", options.settings, "--recording", str(recording),
+        "--picture", str(folder / f"{options.failure}.svg"),
+    ]
+    if options.height is not None:
+        flight_options += ["--height", str(options.height)]
+    if options.keep_inside is not None:
+        flight_options.append("--keep-inside" if options.keep_inside else "--no-keep-inside")
+    print(f"TEST: {failure.title}. It happens by itself on line 2.", flush=True)
+    view = open_live_view(log, options.browser)
+    try:
+        demo.run(failure, watcher, flight_options, folder / "simulator",
+                 speedup=options.speedup)
+        log.save(recording)
+        results = demo.check(failure, watcher)
+        print("(An error from the flight program is expected here: we broke its link.)")
+        print(f"\nRESULT: {failure.title}")
+        for text, good in results:
+            print(f"  {'yes' if good else 'NO '}  {text}")
+        if view and options.browser:
+            print("The page has a Replay button now. Press Ctrl+C to close.", flush=True)
+            while True:
+                time.sleep(1)
+    except KeyboardInterrupt:
+        if not watcher.landed:
+            raise
+    finally:
+        if view:
+            view.close(wait_s=0)
+    if not all(good for _, good in results):
+        raise DroneError("The drone did not do what it should")
 
 
 def replay(options):
@@ -181,8 +253,27 @@ def make_parser():
     command.add_argument("--recording", default=DEFAULT_RECORDING)
     command.set_defaults(run=replay)
 
+    browser = argparse.ArgumentParser(add_help=False)
+    browser.add_argument(
+        "--browser", action=argparse.BooleanOptionalAction, default=True,
+        help="open the live map in the browser, or not",
+    )
+
+    command = commands.add_parser(
+        "watch", parents=[survey, browser], help="only look, from a separate program"
+    )
+    command.add_argument("--address", default=VIEWER_ADDRESS)
+    command.set_defaults(run=watch_only)
+
+    command = commands.add_parser(
+        "demo", parents=[survey, browser], help="cause a failure and watch the drone"
+    )
+    command.add_argument("failure", choices=demo.FAILURES)
+    command.add_argument("--speedup", type=int, default=1, help="faster than real time")
+    command.set_defaults(run=run_demo)
+
     for name, action, parents, text in [
-        ("fly", fly, [survey], "fly the survey, return and land"),
+        ("fly", fly, [survey, browser], "fly the survey, return and land"),
         ("status", status, [], "show live telemetry"),
         ("ground-test", ground_test, [survey], "start and stop the motors on the ground"),
     ]:
@@ -192,8 +283,7 @@ def make_parser():
             command.add_argument("--picture", default="output/flight.svg")
             command.add_argument("--recording", default=DEFAULT_RECORDING)
             command.add_argument(
-                "--browser", action=argparse.BooleanOptionalAction, default=True,
-                help="open the live map in the browser, or not",
+                "--allow-failures", action="store_true", help=argparse.SUPPRESS
             )
         command.set_defaults(run=with_drone(action))
     return parser

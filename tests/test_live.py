@@ -56,7 +56,7 @@ def test_page_gets_only_new_positions(log, view):
     log.add(position(1.75))  # too late, the flight is over
     second = json.loads(get(view.url + "data?start=2"))
     assert [s["t"] for s in second["samples"]] == [1.5]
-    assert second["events"][-1] == {"t": 1.5, "text": "Searching along line 1", "line": 1}
+    assert second["events"][-1] == {"t": 1.5, "text": "Searching along line 1", "line": 1, "problem": None}
     assert second["finished"]
 
 

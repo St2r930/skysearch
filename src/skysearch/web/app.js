@@ -408,6 +408,9 @@ function put(id, text) {
 function showNumbers() {
   const past = events.filter((e) => e.t <= clock || !samples.length || (finished && !replaying && clock >= samples.at(-1).t - 0.1));
   put("now", past.at(-1)?.text ?? "Waiting for the drone");
+  const problem = past.filter((e) => e.problem).at(-1)?.problem;
+  $("problem").hidden = !problem;
+  put("problem", problem ? `What went wrong: ${problem}` : "");
   put("line", String(past.filter((e) => e.line).at(-1)?.line ?? "–"));
   put("lines", `of ${flight.line_count}`);
   put("seen", String(Math.floor(seen.percent() + 1e-6)));

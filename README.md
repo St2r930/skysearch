@@ -72,13 +72,15 @@ uv sync
 uv run skysearch plan
 ```
 
-To fly, [build the simulator](docs/simulator.md) once. Then start it in one terminal:
+To fly, [build the simulator](docs/simulator.md) once. That takes 5 minutes or more
+and 2 GB, and is tested only on an Apple Silicon Mac. Then start it in one terminal:
 
 ```sh
 ./scripts/start_sim.sh
 ```
 
-and fly in a second one. The live map opens in the browser:
+and fly in a second one. The live map opens in the browser, and
+the flight takes about 3 minutes:
 
 ```sh
 uv run skysearch fly

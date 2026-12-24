@@ -10,7 +10,9 @@ break if its folder path contains spaces.
 ## Build (once)
 
 Tested on an Apple Silicon Mac with Apple's command line tools and `uv`.
-It needs about 2 GB of disk space.
+It needs about 2 GB of disk space. Download and build took 5 minutes on a fast
+Mac. At the end it says `'copter' finished successfully`. Other computers are not
+tested; without an Apple chip, leave out `arch -arm64`.
 
 ```sh
 mkdir -p ~/ardupilot-sitl && cd ~/ardupilot-sitl

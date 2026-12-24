@@ -180,7 +180,38 @@ drone lands, but braking can carry it across. Then the drone's fence changes the
 landing to flying home. Our program corrects this in less than a second and
 switches the fence off. Without our program, nobody corrects it.
 
-**Not handled yet:** pilot takeover.
+**Pilot takeover:** a person with a radio always wins. When the pilot changes the
+flight mode, our program stops sending flying commands at once and never starts
+again in this flight, also if the pilot switches back to the program's mode. It
+only keeps sending its heartbeat until the landing, so that the drone does not
+think the link is lost. Ctrl+C does not take the drone from the pilot either.
+The map says "Pilot has control". This command flies seven cases with a
+simulated radio:
+
+```sh
+uv run skysearch demo pilot
+```
+
+The drone does not say who changed the mode. If the switch on the radio moved at
+the same moment, it was the pilot. If the drone gave a reason, such as a low
+battery, it was the drone itself. If neither is true, the program lets go anyway.
+
+The drone's own protections stay on while the pilot flies. Measured with the
+pilot in LOITER, a mode that holds the position with GPS:
+
+| What goes wrong | What the drone does by itself |
+| --- | --- |
+| Low battery | Flies home |
+| Battery almost empty | Lands where it is |
+| GPS lost | Lands after about 8 seconds; in ALT_HOLD, which needs no GPS, the pilot keeps control |
+| GPS position jumps 30 m | Notices nothing for 10 seconds, then thinks that it crossed the fence and flies to a wrong home |
+| Fence | Brakes before it; if it still crosses, flies home |
+| Our program ends or the link is lost | Nothing, the pilot keeps control |
+
+The pilot can always take the drone back by moving the switch to another mode.
+
+> **For a real pilot:** put the throttle stick in the middle before you flip the
+> switch. It must be down for the start, and in LOITER down means: go down.
 
 ## Route planner
 

@@ -1,6 +1,7 @@
 """Connection to the drone: live telemetry, heartbeat, and safe arming."""
 
 import math
+import re
 import threading
 import time
 from collections import deque
@@ -18,16 +19,29 @@ DRONE_NOTICES_AFTER_S = 5  # when the drone notices, on its own clock
 OUR_SYSTEM_ID = 255  # the drone's lost-link protection listens for this number
 VIEWER_SYSTEM_ID = 254  # any other number, so a viewer never counts as our link
 READY_FOR_S = 2.0
+PILOT = {"pilot_has_control": True, "pilot_took_over": True}
 LOW_VOLTAGE_FOR_S = 10  # shorter dips are normal when the motors work hard
 GPS_LOST_AFTER_S = 1.0  # on the drone's clock; one missing message is no problem
 GPS_LOST, GPS_JUMPED = "lost", "jumped"
 FENCE_CEILING, FENCE_WALL = 1, 4  # ArduCopter's numbers for them
 FENCE_SIDE, FENCE_TOP = "side", "top"
+# The only modes that the drone chooses by itself, with our settings.
+OWN_CHOICES = ("RTL", "LAND")
+AUTOPILOT_REASON = re.compile(
+    "failsafe|breached|battery 1 is|dead reckoning|ekf variance", re.IGNORECASE
+)
+LINK_GAP_S = 1.5  # positions normally come 4 times a second
+SAME_MOMENT_S = 2.0  # a switch and its new mode are not reported together
+SWITCH_STEPS = (1231, 1361, 1491, 1621, 1750)  # ArduCopter's six switch positions
 BATTERY_LOW, BATTERY_CRITICAL = "low", "critical"
 
 
 class DroneError(Exception):
     """The drone did not do what we asked."""
+
+
+class PilotTookOver(Exception):
+    """A person has the drone now. Not a DroneError: nothing may be repeated."""
 
 
 @dataclass(frozen=True)
@@ -51,6 +65,8 @@ class Telemetry:
     battery_state: str | None = None  # None, "low" or "critical", says the drone
     position_problem: str | None = None  # in the air: None, "lost" or "jumped"
     fence_crossed: str | None = None  # None, "side" or "top", says the drone
+    pilot_has_control: bool = False  # a person chose the mode it is in now
+    pilot_took_over: bool = False  # it happened in this flight; stays true
     # Where a simulated drone really is. Only for showing and checking: a real
     # drone does not have this, so nothing that flies may use it.
     true_position: tuple | None = None  # (latitude, longitude)
@@ -87,6 +103,11 @@ class Listener:
         self.on_change = None  # called with (Telemetry, text or None) for all news
         self.radio_off = False  # for tests: nothing gets out, nothing comes in
         self._gps_bad_since = None  # on the drone's clock
+        self._gap_at = None  # end of the last pause in the drone's messages
+        self._switch = None  # position of the mode switch on the pilot's radio
+        self._switch_moved_at = None  # these three are on the drone's clock
+        self._mode_changed_at = None  # not by us, and not yet explained
+        self._reason_at = None  # when the autopilot last gave a reason
         self._texts = deque(maxlen=5)  # the drone's latest text messages
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
@@ -204,7 +225,11 @@ class Listener:
                 "mode": mavutil.mode_mapping_acm.get(message.custom_mode, "UNKNOWN"),
                 "armed": bool(armed),
             }
+            changes |= self._watch_mode(changes["mode"], changes["armed"])
         elif kind == "GLOBAL_POSITION_INT" and (message.lat or message.lon):
+            last = self._telemetry.clock_s
+            if last is not None and message.time_boot_ms / 1000 - last > LINK_GAP_S:
+                self._gap_at = message.time_boot_ms / 1000
             changes = {
                 "latitude": message.lat / 1e7,
                 "longitude": message.lon / 1e7,
@@ -213,6 +238,9 @@ class Listener:
                 "speed_m_s": math.hypot(message.vx, message.vy) / 100,
                 "clock_s": message.time_boot_ms / 1000,
             }
+            changes |= self._watch_unexplained_mode(changes["clock_s"])
+        elif kind == "RC_CHANNELS":
+            changes = self._watch_switch(message.chan5_raw)
         elif kind == "POSITION_TARGET_GLOBAL_INT":
             changes = {"target": (message.lat_int / 1e7, message.lon_int / 1e7)}
         elif kind == "GPS_RAW_INT":
@@ -234,6 +262,8 @@ class Listener:
                 changes["battery_state"] = BATTERY_LOW
         elif kind == "STATUSTEXT":
             self._texts.append(message.text)
+            if AUTOPILOT_REASON.search(message.text):
+                self._reason_at = self._telemetry.clock_s
             if message.text.startswith("GPS Glitch"):
                 changes = self._gps_jumped()
             if message.text.endswith((" fence breached", " fences breached")):
@@ -272,6 +302,55 @@ class Listener:
         if self.on_change and (changes or text):
             self.on_change(telemetry, text)
 
+    def _is_our_mode(self, mode):
+        """Did this program ask for it? A viewer never asks for anything."""
+        return False
+
+    def _watch_mode(self, mode, armed):
+        """Who changed the mode: we, the drone itself, or a person?
+
+        The drone does not say it. But by itself it only chooses to fly home
+        or to land, and a pilot's switch moves at the same moment.
+        """
+        now = self._telemetry
+        if armed and not now.armed:
+            self._mode_changed_at = self._switch_moved_at = None
+            return {"pilot_has_control": False, "pilot_took_over": False}
+        if not armed or mode == now.mode:
+            return {}
+        self._mode_changed_at = None
+        if self._is_our_mode(mode):
+            return {"pilot_has_control": False}
+        if mode not in OWN_CHOICES or self._is_recent(self._switch_moved_at):
+            if mode in OWN_CHOICES:
+                self._switch_moved_at = None  # one movement explains one change
+            else:
+                self._mode_changed_at = now.clock_s  # its switch may come later
+            return PILOT
+        self._mode_changed_at = now.clock_s
+        return {"pilot_has_control": False}
+
+    def _watch_switch(self, pulse):
+        if not 900 < pulse < 2200:
+            return {}  # no radio
+        position = sum(pulse >= step for step in SWITCH_STEPS)
+        before, self._switch = self._switch, position
+        if before in (None, position) or not self._telemetry.armed:
+            return {}
+        if self._is_recent(self._mode_changed_at):
+            self._mode_changed_at = None
+            return PILOT
+        self._switch_moved_at = self._telemetry.clock_s
+        return {}
+
+    def _watch_unexplained_mode(self, clock_s):
+        """For Drone: a person can also change the mode without a radio."""
+        return {}
+
+    def _is_recent(self, moment):
+        clock = self._telemetry.clock_s
+        return None not in (moment, clock) and clock - moment <= SAME_MOMENT_S
+
     def _watch_gps_fix(self, has_fix):
         """GPS that stays away is a problem. GPS that comes back is good news."""
         now = self._telemetry
@@ -303,6 +382,7 @@ class Drone(Listener):
     """A drone that we also command. Sends our heartbeat all the time."""
 
     system_id = OUR_SYSTEM_ID
+    _asked_mode = None  # the mode we asked for, until the drone changes to it
 
     # --- What we can ask the drone to do ---
 
@@ -367,15 +447,48 @@ class Drone(Listener):
         self._wait_until(steadily_ready, timeout_s, "the drone to be ready")
 
     def set_mode(self, name):
+        self._check_pilot()
         modes = mavutil.mode_mapping_acm
         number = next(key for key, value in modes.items() if value == name)
-        self._command(
-            mavlink.MAV_CMD_DO_SET_MODE,
-            mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, number,
-        )
-        self._wait_until(
-            lambda: self.telemetry.mode == name, self._timeout_s, f"mode {name}"
-        )
+        self._asked_mode = name
+        try:
+            self._command(
+                mavlink.MAV_CMD_DO_SET_MODE,
+                mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, number,
+            )
+            self._wait_until(
+                lambda: self.telemetry.mode == name or self.telemetry.pilot_took_over,
+                self._timeout_s, f"mode {name}",
+            )
+        finally:
+            self._asked_mode = None
+        self._check_pilot()
+
+    def _check_pilot(self):
+        """Every flying command asks this first. A person always wins."""
+        if self.telemetry.pilot_took_over:
+            raise PilotTookOver
+
+    def _is_our_mode(self, mode):
+        return mode == self._asked_mode
+
+    def _watch_unexplained_mode(self, clock_s):
+        """The drone changed to flying home or landing. We did not ask for it
+        and no switch moved. Without a reason from the drone it was a person,
+        for example with an app. In doubt, a person has the drone."""
+        changed = self._mode_changed_at
+        if changed is None or clock_s - changed <= SAME_MOMENT_S:
+            return {}
+        self._mode_changed_at = None
+        if self._reason_at is not None and self._reason_at >= changed - SAME_MOMENT_S:
+            return {}
+        if self._telemetry.mode not in OWN_CHOICES or self._had_link_gap(changed):
+            return {}
+        return PILOT
+
+    def _had_link_gap(self, changed):
+        """After a lost link we may have missed the drone's reason."""
+        return self._gap_at is not None and self._gap_at >= changed - SAME_MOMENT_S
 
     def get_parameter(self, name):
         reply = self._ask(
@@ -517,6 +630,7 @@ class Drone(Listener):
         self._wait_until(lambda: self.telemetry.armed, self._timeout_s, "arming")
 
     def disarm(self):
+        self._check_pilot()
         self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0)
         self._wait_until(
             lambda: not self.telemetry.armed, self._timeout_s, "disarming"
@@ -524,10 +638,12 @@ class Drone(Listener):
 
     def take_off(self, height_m):
         """Start climbing. Does not wait until the height is reached."""
+        self._check_pilot()
         self._command(mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, height_m)
 
     def go_to(self, latitude, longitude, height_m):
         """Start flying to a point. Does not wait. Works in GUIDED mode only."""
+        self._check_pilot()
         use_only_position = (
             mavlink.POSITION_TARGET_TYPEMASK_VX_IGNORE
             | mavlink.POSITION_TARGET_TYPEMASK_VY_IGNORE

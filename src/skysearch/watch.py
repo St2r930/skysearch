@@ -15,6 +15,7 @@ SAME_POINT_M = 0.5
 LANDING_WITHIN_M = 3.0
 LOST_LINK = "Lost link"
 LOW_BATTERY = "Low battery"
+PILOT = "Pilot has control"
 CROSSED, TOO_HIGH = "Fence crossed", "Too high"
 EMPTY_BATTERY = "Battery almost empty"
 GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
@@ -38,6 +39,8 @@ class Watcher:
         self.searched_after_problem = False
         self.landing_from = None  # where "land on the spot" began, in metres
         self.gps_came_back = False
+        self.pilot = False  # has control now
+        self.modes_after_pilot = []  # every mode since the takeover
         self._position_problem = None
         self._landing = False
         self._top_m = 0.0  # the highest point since it turned home
@@ -72,8 +75,16 @@ class Watcher:
             self._add_problem(TOO_HIGH if telemetry.fence_crossed == FENCE_TOP else CROSSED)
         if text:
             self._read_text(text)
+        if telemetry.pilot_took_over and not self.modes_after_pilot:
+            self.modes_after_pilot.append(telemetry.mode)
+        elif self.modes_after_pilot and telemetry.mode != self.modes_after_pilot[-1]:
+            self.modes_after_pilot.append(telemetry.mode)
+        pilot_changed = telemetry.pilot_has_control != self.pilot
+        self.pilot = telemetry.pilot_has_control
         if telemetry.mode != self.mode:
             self._new_mode(telemetry)
+        elif pilot_changed:
+            self._say_mode()
         if telemetry.mode == "GUIDED":
             self._find_point(telemetry)
         elif telemetry.mode == "RTL" and not self._landing:
@@ -115,6 +126,10 @@ class Watcher:
         mode = self.mode
         if self.problem and self.modes_after_problem[-1:] != [mode]:
             self.modes_after_problem.append(mode)
+        if self.pilot:
+            doing = {"RTL": ": flying home", "LAND": ": landing here"}.get(mode, "")
+            self.log.event(PILOT + doing)
+            return
         why = f"{self.problem}: " if self.problem else ""
         if mode == "LAND" and self.problem == LOW_BATTERY:
             why = ""  # not the reason for landing; the real one comes in a moment
@@ -138,7 +153,7 @@ class Watcher:
         if number == self.point:
             return
         self.point = number
-        if self.problem:
+        if self.problem or self.modes_after_pilot:
             self.searched_after_problem = True
         line = number // 2 + 1
         what = "Searching along" if number % 2 else "Flying to"

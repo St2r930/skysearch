@@ -18,6 +18,7 @@ from skysearch.drone import (
     GPS_JUMPED,
     GPS_LOST,
     DroneError,
+    PilotTookOver,
 )
 from skysearch.flightlog import FlightLog
 from skysearch.planner import is_inside, to_metres, to_position
@@ -33,6 +34,7 @@ COMING_DOWN = ("RTL", "LAND")
 GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
 BATTERY_WORDS = {BATTERY_CRITICAL: "Battery almost empty", BATTERY_LOW: "Low battery"}
 
+PILOT_WORDS = "Pilot has control"
 FENCE_WORDS = {FENCE_SIDE: "Fence crossed", FENCE_TOP: "Too high"}
 
 
@@ -82,31 +84,39 @@ class Flight:
         self._prepare()
         with self._catch_stop_signals():
             try:
-                say("Safety check again, then starting the motors ...")
-                self.log.event("Starting the motors")
-                self.drone.arm()
-                self._check_stop()
-                self._take_off()
-                self._fly_lines()
-                say("Survey finished. Returning ...")
-                self.log.event("Search finished, flying home")
-            except StopRequested:
-                self._stop.clear()  # so that another Ctrl+C is noticed
-                self.problem = "stopped by you"
-                self.stopped_by_user = True
-                say("Stopping: the drone returns and lands. Please wait ...")
-                self.log.event("Stopped early, flying home")
-            except Exception as error:  # Whatever went wrong, bring it home.
-                self.problem = str(error)
-                if self.drone.link_lost:
-                    what = "out of reach"  # we cannot know what it does now
-                elif self.drone.telemetry.mode == "LAND" or self._must_land():
-                    what = "landing here"
-                else:
-                    what = "flying home"
-                say(f"Problem: {error}. The drone is {what} ...")
-                self.log.event(f"{error}: {what}", problem=self.problem)
-            self._come_home()
+                self._search_and_return()
+            except PilotTookOver:
+                self._leave_to_pilot()
+
+    def _search_and_return(self):
+        try:
+            say("Safety check again, then starting the motors ...")
+            self.log.event("Starting the motors")
+            self.drone.arm()
+            self._check_stop()
+            self._take_off()
+            self._fly_lines()
+            say("Survey finished. Returning ...")
+            self.log.event("Search finished, flying home")
+        except PilotTookOver:
+            raise  # no way home, no landing: nothing at all
+        except StopRequested:
+            self._stop.clear()  # so that another Ctrl+C is noticed
+            self.problem = "stopped by you"
+            self.stopped_by_user = True
+            say("Stopping: the drone returns and lands. Please wait ...")
+            self.log.event("Stopped early, flying home")
+        except Exception as error:  # Whatever went wrong, bring it home.
+            self.problem = str(error)
+            if self.drone.link_lost:
+                what = "out of reach"  # we cannot know what it does now
+            elif self.drone.telemetry.mode == "LAND" or self._must_land():
+                what = "landing here"
+            else:
+                what = "flying home"
+            say(f"Problem: {error}. The drone is {what} ...")
+            self.log.event(f"{error}: {what}", problem=self.problem)
+        self._come_home()
 
     # --- Parts of the flight ---
 
@@ -192,6 +202,7 @@ class Flight:
             if not landing and above_home and height < self.settings.height_m - 0.5:
                 landing = True
                 self.log.event("Landing")
+            self._check_pilot()
             self._land_if_needed()
             if self._stop.is_set():
                 self._stop.clear()
@@ -204,6 +215,54 @@ class Flight:
             time.sleep(0.05)
         say("Landed. Motors are off.")
         self.log.event("Landed, motors off")
+
+    def _leave_to_pilot(self):
+        """A person has the drone. From here on this program only listens.
+
+        It sends no commands until the end, whatever happens. Only the
+        heartbeat goes on, or the drone would think that the link is lost.
+        """
+        if self.lines_flown < self.plan.line_count:
+            before = f"{self.problem}, then " if self.problem else ""
+            self.problem = f"{before}the pilot took over"
+        say("The pilot has control. This program sends no more flying commands. "
+            "It keeps the link alive until the drone has landed.")
+        self.log.event(PILOT_WORDS)
+        said, link_was_lost = PILOT_WORDS, False
+        while (state := self.drone.telemetry).armed:
+            words = self._who_flies(state)
+            if words and words != said:
+                said = words
+                say(f"{words}.")
+                self.log.event(words)
+            if self._stop.is_set():
+                self._stop.clear()
+                say("The pilot has control, so the drone does not return. "
+                    "The program ends after the landing.")
+            if self.drone.link_closed:
+                raise DroneError(
+                    "The connection ended, so this program did NOT see the drone "
+                    "land. The pilot has control"
+                )
+            if self.drone.link_lost != link_was_lost:
+                link_was_lost = not link_was_lost
+                say("No link to the drone." if link_was_lost else "The link is back.")
+            time.sleep(0.05)
+        say("Landed. Motors are off.")
+        self.log.event("Landed, motors off")
+
+    def _who_flies(self, state):
+        """None: not known yet. The reason may arrive just after the new mode."""
+        if state.pilot_has_control:
+            return PILOT_WORDS
+        why = (
+            GPS_WORDS.get(state.position_problem)
+            or BATTERY_WORDS.get(state.battery_state)
+            or FENCE_WORDS.get(state.fence_crossed)
+        )
+        if why is None:
+            return None
+        return f"{why}: {'landing here' if state.mode == 'LAND' else 'flying home'}"
 
     def _command_return(self):
         """Ask for the flight home, unless the drone is already coming down."""
@@ -290,6 +349,10 @@ class Flight:
         if self._stop.is_set():
             raise StopRequested
 
+    def _check_pilot(self):
+        if self.drone.telemetry.pilot_took_over:
+            raise PilotTookOver
+
     def _must_land(self):
         """Why the drone must land where it is, or None. Never taken back."""
         self._land_reason = self._land_reason or reason_to_land(self.drone.telemetry)
@@ -298,6 +361,7 @@ class Flight:
     def _wait(self, condition, timeout_s, description):
         deadline = time.monotonic() + timeout_s
         while not condition():
+            self._check_pilot()
             self._check_stop()
             if self.drone.link_lost:
                 raise DroneError("Link lost")
@@ -306,6 +370,7 @@ class Flight:
             state = self.drone.telemetry
             if state.mode in COMING_DOWN or state.fence_crossed:
                 time.sleep(0.3)  # the mode and the reason do not arrive together
+                self._check_pilot()
                 state = self.drone.telemetry
                 raise DroneError(
                     FENCE_WORDS.get(state.fence_crossed)
@@ -315,6 +380,7 @@ class Flight:
             if time.monotonic() > deadline:
                 raise DroneError(f"Did not reach {description} in time")
             time.sleep(0.05)
+        self._check_pilot()
         self._check_stop()
 
     @contextmanager

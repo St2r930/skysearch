@@ -8,8 +8,11 @@ what the drone does.
 import math
 import os
 import signal
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,11 +22,13 @@ from skysearch.drone import DRONE_NOTICES_AFTER_S, Drone, DroneError, mavlink
 from skysearch.planner import gap_to_edge, to_metres, to_position
 
 START_SIMULATOR = Path("scripts/start_sim.sh")
+RADIO_PORT = 5501  # where the simulator listens for a pilot's radio
 INSTANCE = 20  # its own ports, away from a simulator that you started
 LANDED_WITHIN_M = 1.0
 TAKEOFF_KILL_M = 1.0  # already in the air, but far from the full height
 LANDED_HERE_WITHIN_M = 4.0  # it needs a moment to stop before it goes down
 FAR_FROM_HOME_M = 4.0
+STOPPED = 130  # exit code after Ctrl+C
 METRES_PER_DEGREE = 111_319  # of latitude
 GPS_JUMP_M = 30
 JUMP_CHASE_M = 10  # stopping takes about 6 m; more would mean chasing the jump
@@ -84,6 +89,51 @@ class SimulatorControl(Drone):
         self.set_parameter("SIM_GPS1_GLTCH_X", metres_north / METRES_PER_DEGREE)
 
 
+class Radio:
+    """The pilot's radio, simulated: four sticks and a mode switch."""
+
+    # Our own order on the switch: ArduCopter's mode number, pulse length.
+    MODES = {"GUIDED": (4, 1165), "LAND": (9, 1295), "RTL": (6, 1425),
+             "LOITER": (5, 1555), "ALT_HOLD": (2, 1685)}
+    LOW, MIDDLE = 1000, 1500
+
+    def __init__(self, port, control):
+        for number, (mode, _) in enumerate(self.MODES.values(), 1):
+            control.set_parameter(f"FLTMODE{number}", mode)
+        self._address = ("127.0.0.1", port)
+        # Throttle down, or the drone refuses to start its motors.
+        self._sticks = [self.MIDDLE, self.MIDDLE, self.LOW, self.MIDDLE]
+        self._switch = self.MODES["GUIDED"][1]
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def switch(self, mode):
+        self._switch = self.MODES[mode][1]
+
+    def throttle_to_middle(self):
+        """Middle: keep the height. Down would mean: go down."""
+        self._sticks[2] = self.MIDDLE
+
+    def lean(self, forward):
+        """Push the stick: 0 is the middle, 1 is all the way forward."""
+        self._sticks[1] = round(self.MIDDLE - 500 * forward)
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=2)
+        self._socket.close()
+
+    def _run(self):
+        while not self._stop.wait(0.02):
+            pulses = [*self._sticks, self._switch, *[1000] * 3]
+            try:
+                self._socket.sendto(struct.pack("<8H", *pulses), self._address)
+            except OSError:
+                pass  # the simulator is not ready yet, or gone
+
+
 class LostLink:
     """The flight program keeps running, but its radio link is dead."""
 
@@ -96,6 +146,7 @@ class LostLink:
     wind_m_s = 0
     speedup = 1
     never_flies = False
+    has_radio = False  # a simulated pilot
     start = None  # where the drone stands, in metres; None: the takeoff point
     announcement = (
         f"TEST: link cut. The drone should notice in {DRONE_NOTICES_AFTER_S} seconds"
@@ -431,6 +482,139 @@ class StartOutside(NormalInWind):
             self.refusal = str(error)
 
 
+class PilotInSearch(LostLink):
+    """The pilot flips the mode switch, flies a little and brings it home."""
+
+    name = "pilot_search"
+    title = "The pilot takes over during the search"
+    problem = None
+    expected_modes = ("LOITER", "RTL")  # since the takeover
+    announcement = "TEST: the pilot takes over"
+    needs_control = True
+    has_radio = True
+    speedup = 3
+
+    def cause(self, test):
+        self.take_over(test)
+        test.radio.lean(0.2)
+        _drone_seconds(test, 3)
+        test.radio.lean(0)
+        # Longer than the lost link protection needs, to see that it stays quiet.
+        _drone_seconds(test, DRONE_NOTICES_AFTER_S + 5)
+        self.finish(test, "RTL")
+
+    def take_over(self, test):
+        test.radio.throttle_to_middle()
+        _drone_seconds(test, 0.5)
+        test.radio.switch("LOITER")
+        _wait(lambda: test.watcher.pilot, 30, None, "the takeover")
+
+    def finish(self, test, mode):
+        test.watcher.log.event(f"TEST: the pilot switches to {mode}")
+        test.radio.switch(mode)
+
+    def after_landing(self, flight):
+        pass
+
+
+class PilotInTakeoff(PilotInSearch):
+    name = "pilot_takeoff"
+    title = "The pilot takes over during takeoff"
+    moment = "the takeoff"
+    expected_modes = ("LOITER", "LAND")
+
+    def is_time(self, watcher):
+        return watcher.flying and watcher.log.path[-1].height_m > 3
+
+    def cause(self, test):
+        self.take_over(test)
+        _drone_seconds(test, DRONE_NOTICES_AFTER_S + 5)
+        self.finish(test, "LAND")
+
+
+class PilotOnWayHome(PilotInTakeoff):
+    name = "pilot_home"
+    title = "The pilot takes over while the drone flies home"
+    moment = "the end of line 1"
+    announcement = "TEST: search stopped, the pilot will take over on the way home"
+
+    def is_time(self, watcher):
+        return watcher.point == 1 and _distance_home(watcher) > 15
+
+    def cause(self, test):
+        test.flight.terminate()  # the polite way: the program flies the drone home
+        _wait(lambda: test.watcher.mode == "RTL", 60, None, "the flight home")
+        start = _distance_home(test.watcher)
+        _wait(lambda: _distance_home(test.watcher) < start - 3, 60, None, "the way home")
+        super().cause(test)
+
+
+class PilotSwitchesBack(PilotInSearch):
+    name = "pilot_back"
+    title = "The pilot switches back to the program's mode"
+    expected_modes = ("LOITER", "GUIDED", "LAND")
+    moved = math.inf  # metres, while waiting in the program's mode
+
+    def cause(self, test):
+        watcher = test.watcher
+        self.take_over(test)
+        _drone_seconds(test, 5)
+        self.finish(test, "GUIDED")
+        _wait(lambda: watcher.mode == "GUIDED", 30, None, "the program's mode")
+        _drone_seconds(test, 2)
+        start = _position(watcher)
+        _drone_seconds(test, 10)
+        self.moved = math.dist(start, _position(watcher))
+        self.finish(test, "LAND")
+
+
+class PilotThenLowBattery(PilotInSearch):
+    """The autopilot takes the drone from the pilot. Our program does nothing."""
+
+    name = "pilot_battery"
+    title = "The pilot has control, then the battery gets low"
+    problem = watch.LOW_BATTERY
+
+    def cause(self, test):
+        self.take_over(test)
+        _drone_seconds(test, 5)
+        self.break_it(test)
+
+    def break_it(self, test):
+        test.watcher.log.event("TEST: battery drained to the low limit")
+        test.control.almost_reach(test.watcher.settings.low_percent)
+
+
+class PilotThenGpsLost(PilotThenLowBattery):
+    name = "pilot_gps"
+    title = "The pilot has control, then GPS is lost"
+    problem = "GPS lost"
+    expected_modes = ("LOITER", "LAND")
+
+    def break_it(self, test):
+        test.watcher.log.event("TEST: GPS switched off")
+        test.control.set_gps(False)
+
+
+class LowBatteryNoPilot(LowBattery):
+    """The drone changes the mode itself. Nobody touches the radio."""
+
+    name = "pilot_nobody"
+    title = "Low battery, and the pilot does nothing"
+    has_radio = True
+    speedup = 3
+
+    def extra_checks(self, flight_exit_code):
+        return []
+
+
+def _drone_seconds(test, seconds):
+    """Wait on the drone's own clock."""
+    path = test.watcher.log.path
+    end = path[-1].clock_s + seconds
+    _wait(lambda: test.watcher.log.path[-1].clock_s >= end, 60, None, "the drone's clock")
+
+
 # One command can fly more than once.
 FAILURES = {
     "link": [LostLink],
@@ -438,17 +622,21 @@ FAILURES = {
     "battery": [LowBattery, LowThenCritical, CriticalAndLostLink],
     "gps": [GpsLost, GpsJumped, GpsLostOnWayHome, GpsComesBack, GpsAndLinkLost],
     "fence": [FencePushed, FenceTooHigh, FenceAfterKill, NormalInWind, StartOutside],
+    "pilot": [PilotInSearch, PilotInTakeoff, PilotOnWayHome, PilotThenLowBattery,
+              PilotThenGpsLost, PilotSwitchesBack, LowBatteryNoPilot],
 }
 
 
-def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
+def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1,
+        flight_port=None):
     """Fly, cause the failure, and wait until the drone has landed.
 
-    Returns the exit code of the flight program.
+    Returns the exit code of the flight program. flight_port: another way for
+    it to reach the drone, for tests.
     """
     folder = Path(folder).resolve()
     port = 5760 + 10 * instance
-    simulator = flight = listener = control = None
+    simulator = flight = listener = control = radio = None
     try:
         if failure.never_flies:
             failure.place(watcher.plan)
@@ -457,7 +645,7 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
         flight = subprocess.Popen([
             sys.executable, "-c",
             "from skysearch.cli import main; raise SystemExit(main())",
-            "fly", "--address", f"tcp:127.0.0.1:{port}", "--no-browser",
+            "fly", "--address", f"tcp:127.0.0.1:{flight_port or port}", "--no-browser",
             "--allow-failures", *flight_options,
         ])
         listener = watch.connect(
@@ -467,6 +655,8 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
             control = SimulatorControl(f"tcp:127.0.0.1:{port + 3}")
             if failure.wind_m_s:
                 control.set_wind(failure.wind_m_s)
+        if failure.has_radio:
+            radio = Radio(RADIO_PORT + 10 * instance, control)
         if failure.never_flies:
             watcher.log.event(failure.announcement)
             code = flight.wait(timeout=120)
@@ -478,7 +668,9 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
         _wait(lambda: failure.is_time(watcher), 300, flight, failure.moment)
         print(f"\n>>> {failure.announcement}.\n", flush=True)
         watcher.log.event(failure.announcement)
-        failure.cause(SimpleNamespace(flight=flight, watcher=watcher, control=control))
+        failure.cause(SimpleNamespace(
+            flight=flight, watcher=watcher, control=control, radio=radio
+        ))
         _wait(lambda: watcher.landed, 300, None, "the landing")
         failure.after_landing(flight)
         try:
@@ -487,7 +679,7 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
             print("The flight program did not end by itself.")
             return None
     finally:
-        for connection in (listener, control):
+        for connection in (listener, radio, control):
             if connection:
                 connection.close()
         for process in (flight, simulator):
@@ -506,6 +698,8 @@ def check(failure, watcher, flight_exit_code=None):
             ("The motors never started", not watcher.flying),
         ]
     home = _distance_home(watcher)
+    if isinstance(failure, PilotInSearch):
+        return _check_pilot(failure, watcher, flight_exit_code)
     if isinstance(failure, NormalInWind):
         closest = -past_fence(watcher)[0]
         return [
@@ -546,9 +740,34 @@ def check(failure, watcher, flight_exit_code=None):
              moved < LANDED_HERE_WITHIN_M and home > FAR_FROM_HOME_M),
         ]
     return results + [
+        ("The page did not call it a pilot takeover", not watcher.modes_after_pilot),
         ("It never went back to the search",
          not watcher.searched_after_problem and "GUIDED" not in watcher.modes_after_problem),
     ]
+
+
+def _check_pilot(failure, watcher, flight_exit_code):
+    modes = tuple(watcher.modes_after_pilot)
+    results = [
+        ("The page showed that the pilot has control",
+         any(t.pilot_has_control for t in watcher.log.path)),
+        (f"The modes were only {', '.join(failure.expected_modes)}",
+         modes == failure.expected_modes),
+        ("Our program kept the link and saw the landing", flight_exit_code in (1, STOPPED)),
+        ("It never went back to the search", not watcher.searched_after_problem),
+    ]
+    if failure.problem:
+        results.append((f"The autopilot acted itself: {watcher.problem}",
+                        watcher.problem == failure.problem and not watcher.pilot))
+    else:
+        results.append(("No protection took the drone from the pilot",
+                        watcher.problem is None and watcher.pilot))
+    if isinstance(failure, PilotSwitchesBack):
+        results.append((
+            f"Back in the program's mode it stayed in place ({failure.moved:.1f} m)",
+            failure.moved < 1,
+        ))
+    return results
 
 
 def _check_gps(failure, watcher, right_modes):

@@ -78,6 +78,7 @@ class FlightLog:
             "t": t.clock_s, "x": round(x, 3), "y": round(y, 3),
             "height": t.height_m, "heading": t.heading_deg, "speed": t.speed_m_s,
             "battery": t.battery_percent, "armed": t.armed,
+            "pilot": t.pilot_has_control,
             "trusted": t.position_problem is None,
             "true": self._true_position(t),
         }

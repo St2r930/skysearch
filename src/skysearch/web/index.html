@@ -17,9 +17,15 @@
   <main>
     <section class="map">
       <canvas id="map" role="img" aria-label="Map of the field, the planned lines and the drone"></canvas>
-      <div id="untrusted" class="untrusted" role="status" hidden>
+      <div class="notes" role="status">
+      <div id="pilot" class="note pilot" hidden>
+        <b>Pilot has control</b>
+        <span>The program sends no flying commands.</span>
+      </div>
+      <div id="untrusted" class="note" hidden>
         <b>The drone's position can't be trusted</b>
         <span id="apart"></span>
+      </div>
       </div>
       <ul class="legend">
         <li><i class="key field"></i>Field</li>

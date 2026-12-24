@@ -254,7 +254,7 @@ function makeView(width, height) {
     top = Math.max(top, y + border);
   }
   const room = 56; // for the legend below the map
-  const above = samples.every(isTrusted) ? 0 : 90; // for the warning
+  const above = samples.every((s) => isTrusted(s) && !s.pilot) ? 0 : 90; // for the notes
   const scale = Math.min(width / (right - left), (height - room - above) / (top - bottom));
   const [cx, cy] = [(left + right) / 2, (bottom + top) / 2];
   const middle = (height - room + above) / 2;
@@ -480,6 +480,7 @@ function showNumbers() {
   $("seen-bar").style.width = `${seen.percent()}%`;
   if (!samples.length) return;
   const s = stateAt(clock);
+  $("pilot").hidden = !(s.pilot && s.armed);
   $("untrusted").hidden = isTrusted(s);
   put("apart", s.true ? `It is really ${metresApart(s).toFixed(0)} m from where it thinks it is.` : "Nobody knows where it really is.");
   put("ceiling", flight.ceiling_m ? `Ceiling ${flight.ceiling_m} m` : "");

@@ -33,6 +33,7 @@ AUTOPILOT_REASON = re.compile(
 LINK_GAP_S = 1.5  # positions normally come 4 times a second
 SAME_MOMENT_S = 2.0  # a switch and its new mode are not reported together
 SWITCH_STEPS = (1231, 1361, 1491, 1621, 1750)  # ArduCopter's six switch positions
+GPS_ADVICE = "GPS can't be trusted. Switch to ALT_HOLD and turn the fence off"
 BATTERY_LOW, BATTERY_CRITICAL = "low", "critical"
 
 
@@ -64,6 +65,7 @@ class Telemetry:
     battery_used_mah: int | None = None  # since the drone was switched on
     battery_state: str | None = None  # None, "low" or "critical", says the drone
     position_problem: str | None = None  # in the air: None, "lost" or "jumped"
+    fence_on: bool | None = None  # the drone guards the fence now
     fence_crossed: str | None = None  # None, "side" or "top", says the drone
     pilot_has_control: bool = False  # a person chose the mode it is in now
     pilot_took_over: bool = False  # it happened in this flight; stays true
@@ -71,6 +73,19 @@ class Telemetry:
     # drone does not have this, so nothing that flies may use it.
     true_position: tuple | None = None  # (latitude, longitude)
     target: tuple | None = None  # (latitude, longitude) it is flying to
+
+    @property
+    def pilot_warning(self):
+        """What the pilot should do now, or None.
+
+        After a jump the drone soon believes the wrong position. Then its fence
+        would take it away from the pilot. ALT_HOLD does not use GPS, and only
+        the pilot switches the fence off: our program sends nothing.
+        """
+        if not (self.armed and self.pilot_took_over and self.position_problem == GPS_JUMPED):
+            return None
+        done = self.mode == "ALT_HOLD" and self.fence_on is False
+        return None if done else GPS_ADVICE
 
 
 class _Waiter:
@@ -283,6 +298,10 @@ class Listener:
                 "battery_volts": message.voltage_battery / 1000,
                 "battery_percent": message.battery_remaining,
                 "ready_to_arm": bool(ready),
+                "fence_on": bool(
+                    message.onboard_control_sensors_enabled
+                    & mavlink.MAV_SYS_STATUS_GEOFENCE
+                ),
             }
         with self._lock:
             if self._telemetry.battery_state == BATTERY_CRITICAL:
@@ -575,6 +594,16 @@ class Drone(Listener):
         self.set_parameter("FENCE_TYPE", FENCE_CEILING + FENCE_WALL)
         self.set_parameter("FENCE_ACTION", 1)  # 1: fly home, or land if it can't
         self.set_parameter("FENCE_ENABLE", 1)
+
+    def check_fence_is_on(self):
+        """The pilot's radio can have a fence switch, so ask just before takeoff."""
+        try:
+            self._wait_until(lambda: self.telemetry.fence_on, self._timeout_s, "the fence")
+        except DroneError as error:
+            raise DroneError(
+                "The fence is off, so the drone does not start. "
+                "Is the fence switch on the radio on?"
+            ) from error
 
     def remove_fence(self):
         """For landing on the spot: a crossed fence would stop the landing."""

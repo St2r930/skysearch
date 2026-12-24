@@ -11,7 +11,7 @@ from pymavlink.dialects.v20 import ardupilotmega
 from test_failures import SilentDrone, events, need_simulator
 
 from skysearch import demo, watch
-from skysearch.drone import PilotTookOver, mavlink
+from skysearch.drone import Drone, PilotTookOver, Telemetry, mavlink
 from skysearch.flight import Flight
 from skysearch.flightlog import FlightLog
 from skysearch.planner import make_plan, to_metres
@@ -91,7 +91,8 @@ def fly(failure, watcher, tmp_path, instance, wire=None, speedup=5):
 @pytest.mark.parametrize(("instance", "make"), [
     (131, demo.PilotInSearch), (132, demo.PilotInTakeoff), (133, demo.PilotOnWayHome),
     (134, demo.PilotThenLowBattery), (135, demo.PilotThenGpsLost),
-    (136, demo.PilotSwitchesBack),
+    (136, demo.PilotSwitchesBack), (141, demo.PilotGpsJumps), (142, demo.PilotKeepsTheFence),
+    (144, demo.PilotIsLate),
 ])
 def test_after_a_takeover_our_program_sends_only_its_heartbeat(
     watcher, tmp_path, capfd, instance, make
@@ -178,7 +179,41 @@ def test_flying_home_without_a_reason_counts_as_a_person(watcher, tmp_path, capf
     assert "the pilot took over)" in printed
 
 
+def test_does_not_start_when_the_radio_switches_the_fence_off(watcher, start_simulator):
+    """The worst moment: after all checks, just before the motors."""
+    with Drone(start_simulator(143)) as drone:
+        radio = demo.Radio(demo.RADIO_PORT + 1430, drone)
+        try:
+            flight = Flight(drone, watcher.plan, watcher.settings)
+            get_ready = drone.get_ready
+
+            def get_ready_then_switch():
+                get_ready()
+                drone.check_fence_is_on()  # it was on until now
+                radio.fence(on=False)
+                drone._wait_until(lambda: not drone.telemetry.fence_on, 10, "the switch")
+
+            drone.get_ready = get_ready_then_switch
+            flight.run()
+        finally:
+            radio.close()
+        assert "The fence is off" in flight.problem
+        assert not any(t.armed for t in flight.path)
+
+
 # --- Without a simulator ---
+
+
+@pytest.mark.parametrize(("change", "warned"), [
+    ({}, True), ({"mode": "ALT_HOLD"}, True), ({"fence_on": False}, True),
+    ({"mode": "ALT_HOLD", "fence_on": False}, False),  # the pilot has done both
+    ({"position_problem": None}, False), ({"pilot_took_over": False}, False),
+    ({"pilot_has_control": False, "mode": "RTL"}, True),  # the fence has taken it
+])
+def test_warning_stays_until_the_pilot_has_done_both_things(change, warned):
+    state = Telemetry(armed=True, mode="LOITER", fence_on=True, pilot_took_over=True,
+                      pilot_has_control=True, position_problem="jumped")
+    assert bool(replace(state, **change).pilot_warning) == warned
 
 
 @pytest.mark.parametrize("mode", ["LOITER", "GUIDED", "RTL"])

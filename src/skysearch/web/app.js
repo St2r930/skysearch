@@ -310,7 +310,8 @@ function draw(now) {
   if (flight.fence) {
     trace(pen, place(flight.fence), true);
     pen.setLineDash([12, 6]);
-    pen.strokeStyle = colour("critical");
+    const on = !samples.length || stateAt(clock).fence_on !== false;
+    pen.strokeStyle = colour(on ? "critical" : "line");
     pen.stroke();
   }
 
@@ -480,10 +481,12 @@ function showNumbers() {
   $("seen-bar").style.width = `${seen.percent()}%`;
   if (!samples.length) return;
   const s = stateAt(clock);
+  $("warning").hidden = !s.pilot_warning;
+  $("warning").firstChild.textContent = s.pilot_warning ?? "";
   $("pilot").hidden = !(s.pilot && s.armed);
   $("untrusted").hidden = isTrusted(s);
   put("apart", s.true ? `It is really ${metresApart(s).toFixed(0)} m from where it thinks it is.` : "Nobody knows where it really is.");
-  put("ceiling", flight.ceiling_m ? `Ceiling ${flight.ceiling_m} m` : "");
+  put("ceiling", s.armed && s.fence_on === false ? "Fence off" : flight.ceiling_m ? `Ceiling ${flight.ceiling_m} m` : "");
   put("height", Math.max(0, s.height).toFixed(1));
   put("speed", s.speed.toFixed(1));
   if (s.battery !== null && s.battery >= 0) {

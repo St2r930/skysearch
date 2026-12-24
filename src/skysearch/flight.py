@@ -92,6 +92,7 @@ class Flight:
         try:
             say("Safety check again, then starting the motors ...")
             self.log.event("Starting the motors")
+            self.drone.check_fence_is_on()
             self.drone.arm()
             self._check_stop()
             self._take_off()
@@ -228,8 +229,12 @@ class Flight:
         say("The pilot has control. This program sends no more flying commands. "
             "It keeps the link alive until the drone has landed.")
         self.log.event(PILOT_WORDS)
-        said, link_was_lost = PILOT_WORDS, False
+        said, warned, link_was_lost = PILOT_WORDS, False, False
         while (state := self.drone.telemetry).armed:
+            if state.pilot_warning and not warned:
+                warned = True
+                say(f"WARNING FOR THE PILOT: {state.pilot_warning}.")
+                self.log.event(state.pilot_warning)
             words = self._who_flies(state)
             if words and words != said:
                 said = words

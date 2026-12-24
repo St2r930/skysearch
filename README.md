@@ -204,7 +204,7 @@ pilot in LOITER, a mode that holds the position with GPS:
 | Low battery | Flies home |
 | Battery almost empty | Lands where it is |
 | GPS lost | Lands after about 8 seconds; in ALT_HOLD, which needs no GPS, the pilot keeps control |
-| GPS position jumps 30 m | Notices nothing for 10 seconds, then thinks that it crossed the fence and flies to a wrong home |
+| GPS position jumps 30 m | Believes it after 10 seconds and thinks that it crossed the fence. Then it flies to a wrong home or lands, see below |
 | Fence | Brakes before it; if it still crosses, flies home |
 | Our program ends or the link is lost | Nothing, the pilot keeps control |
 
@@ -212,6 +212,33 @@ The pilot can always take the drone back by moving the switch to another mode.
 
 > **For a real pilot:** put the throttle stick in the middle before you flip the
 > switch. It must be down for the start, and in LOITER down means: go down.
+
+**If GPS jumps while the pilot has control,** the map shows this warning: "GPS
+can't be trusted. Switch to ALT_HOLD and turn the fence off". Our program does
+nothing else: after a takeover it only sends its heartbeat. The pilot turns the
+fence off with a switch on the radio, ArduPilot's own option for it
+(`RCx_OPTION` = 11). This command flies three cases:
+
+```sh
+uv run skysearch demo pilot-gps
+```
+
+| What the pilot does | Result in the simulator |
+| --- | --- |
+| ALT_HOLD and fence off, 3 seconds after the warning | Keeps control until landing by hand |
+| Only ALT_HOLD, the fence stays on | 10 seconds after the jump the fence takes the drone: it flies to a wrong home or lands |
+| Nothing until the fence has taken the drone, then ALT_HOLD and fence off | Gets control back and keeps it |
+
+> **The pilot's rule when GPS jumps:** fence off **and** ALT_HOLD, both, within 10
+> seconds. If the drone was already taken, do the same; if the switch is already
+> on ALT_HOLD, move it to another mode and back. Then steer by eye: ALT_HOLD keeps
+> the height but not the place. In 3 m/s wind the drone drifted about 100 m in
+> less than a minute with the sticks in the middle.
+
+The fence is always on before takeoff: the program asks the drone just before the
+motors start, and does not start if the fence is off. The fence switch on the
+radio must be on for the start, because it only works when it is moved. The map
+shows "Fence off" if the pilot turns it off.
 
 ## Route planner
 

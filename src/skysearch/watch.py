@@ -40,6 +40,7 @@ class Watcher:
         self.landing_from = None  # where "land on the spot" began, in metres
         self.gps_came_back = False
         self.pilot = False  # has control now
+        self.pilot_warning = None  # the latest one
         self.modes_after_pilot = []  # every mode since the takeover
         self._position_problem = None
         self._landing = False
@@ -81,6 +82,9 @@ class Watcher:
             self.modes_after_pilot.append(telemetry.mode)
         pilot_changed = telemetry.pilot_has_control != self.pilot
         self.pilot = telemetry.pilot_has_control
+        if telemetry.pilot_warning and not self.pilot_warning:
+            self.pilot_warning = telemetry.pilot_warning
+            self.log.event(self.pilot_warning)
         if telemetry.mode != self.mode:
             self._new_mode(telemetry)
         elif pilot_changed:

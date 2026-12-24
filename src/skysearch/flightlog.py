@@ -79,6 +79,8 @@ class FlightLog:
             "height": t.height_m, "heading": t.heading_deg, "speed": t.speed_m_s,
             "battery": t.battery_percent, "armed": t.armed,
             "pilot": t.pilot_has_control,
+            "pilot_warning": t.pilot_warning,
+            "fence_on": t.fence_on,
             "trusted": t.position_problem is None,
             "true": self._true_position(t),
         }

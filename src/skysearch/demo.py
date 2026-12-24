@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from skysearch import watch
-from skysearch.drone import DRONE_NOTICES_AFTER_S, Drone, DroneError, mavlink
+from skysearch.drone import DRONE_NOTICES_AFTER_S, OWN_CHOICES, Drone, DroneError, mavlink
 from skysearch.planner import gap_to_edge, to_metres, to_position
 
 START_SIMULATOR = Path("scripts/start_sim.sh")
@@ -28,6 +28,8 @@ LANDED_WITHIN_M = 1.0
 TAKEOFF_KILL_M = 1.0  # already in the air, but far from the full height
 LANDED_HERE_WITHIN_M = 4.0  # it needs a moment to stop before it goes down
 FAR_FROM_HOME_M = 4.0
+ON_GROUND_M = 0.3
+TAKEN = "RTL or LAND"  # the fence took the drone from the pilot
 STOPPED = 130  # exit code after Ctrl+C
 METRES_PER_DEGREE = 111_319  # of latitude
 GPS_JUMP_M = 30
@@ -90,20 +92,23 @@ class SimulatorControl(Drone):
 
 
 class Radio:
-    """The pilot's radio, simulated: four sticks and a mode switch."""
+    """The pilot's radio, simulated: four sticks, a mode switch and a fence switch."""
 
     # Our own order on the switch: ArduCopter's mode number, pulse length.
     MODES = {"GUIDED": (4, 1165), "LAND": (9, 1295), "RTL": (6, 1425),
              "LOITER": (5, 1555), "ALT_HOLD": (2, 1685)}
-    LOW, MIDDLE = 1000, 1500
+    LOW, MIDDLE, HIGH = 1000, 1500, 1900
+    FENCE_OPTION = 11  # ArduPilot's own number for "fence on or off"
 
     def __init__(self, port, control):
         for number, (mode, _) in enumerate(self.MODES.values(), 1):
             control.set_parameter(f"FLTMODE{number}", mode)
+        control.set_parameter("RC8_OPTION", self.FENCE_OPTION)
         self._address = ("127.0.0.1", port)
         # Throttle down, or the drone refuses to start its motors.
         self._sticks = [self.MIDDLE, self.MIDDLE, self.LOW, self.MIDDLE]
         self._switch = self.MODES["GUIDED"][1]
+        self._fence = self.HIGH
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -111,6 +116,15 @@ class Radio:
 
     def switch(self, mode):
         self._switch = self.MODES[mode][1]
+
+    def fence(self, on):
+        self._fence = self.HIGH if on else self.LOW
+
+    def go_down(self):
+        self._sticks[2] = 1300
+
+    def throttle_down(self):
+        self._sticks[2] = self.LOW
 
     def throttle_to_middle(self):
         """Middle: keep the height. Down would mean: go down."""
@@ -127,7 +141,7 @@ class Radio:
 
     def _run(self):
         while not self._stop.wait(0.02):
-            pulses = [*self._sticks, self._switch, *[1000] * 3]
+            pulses = [*self._sticks, self._switch, self.LOW, self.LOW, self._fence]
             try:
                 self._socket.sendto(struct.pack("<8H", *pulses), self._address)
             except OSError:
@@ -596,6 +610,91 @@ class PilotThenGpsLost(PilotThenLowBattery):
         test.control.set_gps(False)
 
 
+class PilotGpsJumps(PilotInSearch):
+    """The pilot follows the warning: ALT_HOLD, and the fence off."""
+
+    name = "pilot_jump"
+    title = "GPS jumps, the pilot uses ALT_HOLD and turns the fence off"
+    problem = "GPS position jumped"
+    expected_modes = ("LOITER", "ALT_HOLD")
+    wind_m_s = 0
+
+    def cause(self, test):
+        self.take_over(test)
+        _drone_seconds(test, 3)
+        self.jump(test)
+        _drone_seconds(test, 3)  # the pilot reads the warning
+        self.follow_the_rule(test)
+        self.land_by_hand(test)
+
+    def jump(self, test):
+        test.watcher.log.event(f"TEST: GPS position moved {GPS_JUMP_M} m to the north")
+        test.control.move_gps(GPS_JUMP_M)
+        _wait(lambda: test.watcher.pilot_warning, 30, None, "the warning")
+
+    def follow_the_rule(self, test):
+        test.watcher.log.event("TEST: the pilot switches to ALT_HOLD, fence off")
+        test.radio.fence(on=False)
+        test.radio.switch("ALT_HOLD")
+
+    def land_by_hand(self, test):
+        # Much longer than the 10 seconds until the drone believes the jump.
+        _drone_seconds(test, 25)
+        test.watcher.log.event("TEST: the pilot lands by hand")
+        path = test.watcher.log
+        test.radio.go_down()
+        _wait(lambda: path.path[-1].height_m < ON_GROUND_M, 60, None, "the ground")
+        _drone_seconds(test, 2)
+        test.radio.throttle_down()  # after a while the drone stops its motors
+
+    def wait_until_taken(self, test, jumped_at):
+        """The fence takes the drone: it flies to a wrong home or it lands."""
+        _wait(lambda: test.watcher.mode in OWN_CHOICES, 60, None, "the fence")
+        self.taken_after_s = test.watcher.log.path[-1].clock_s - jumped_at
+        _drone_seconds(test, 3)
+
+
+class PilotKeepsTheFence(PilotGpsJumps):
+    """Only half of the rule. The fence takes the drone, the pilot wins it back."""
+
+    name = "pilot_jump_fence"
+    title = "GPS jumps, the pilot uses ALT_HOLD but forgets the fence"
+    problem = "GPS position jumped + Fence crossed"
+    expected_modes = ("LOITER", "ALT_HOLD", TAKEN, "ALT_HOLD")
+    taken_after_s = None  # from the jump until the fence took the drone
+
+    def cause(self, test):
+        self.take_over(test)
+        _drone_seconds(test, 3)
+        jumped_at = test.watcher.log.path[-1].clock_s
+        self.jump(test)
+        _drone_seconds(test, 3)
+        test.watcher.log.event("TEST: the pilot switches to ALT_HOLD, fence still on")
+        test.radio.switch("ALT_HOLD")
+        self.wait_until_taken(test, jumped_at)
+        test.radio.switch("LOITER")  # the switch must move to count again
+        _drone_seconds(test, 1)
+        self.follow_the_rule(test)
+        self.land_by_hand(test)
+
+
+class PilotIsLate(PilotKeepsTheFence):
+    """The pilot does nothing until the fence has taken the drone."""
+
+    name = "pilot_jump_late"
+    title = "GPS jumps, the pilot follows the rule too late"
+    expected_modes = ("LOITER", TAKEN, "ALT_HOLD")
+
+    def cause(self, test):
+        self.take_over(test)
+        _drone_seconds(test, 3)
+        jumped_at = test.watcher.log.path[-1].clock_s
+        self.jump(test)
+        self.wait_until_taken(test, jumped_at)
+        self.follow_the_rule(test)
+        self.land_by_hand(test)
+
+
 class LowBatteryNoPilot(LowBattery):
     """The drone changes the mode itself. Nobody touches the radio."""
 
@@ -624,6 +723,7 @@ FAILURES = {
     "fence": [FencePushed, FenceTooHigh, FenceAfterKill, NormalInWind, StartOutside],
     "pilot": [PilotInSearch, PilotInTakeoff, PilotOnWayHome, PilotThenLowBattery,
               PilotThenGpsLost, PilotSwitchesBack, LowBatteryNoPilot],
+    "pilot-gps": [PilotGpsJumps, PilotKeepsTheFence, PilotIsLate],
 }
 
 
@@ -703,6 +803,8 @@ def check(failure, watcher, flight_exit_code=None):
     if isinstance(failure, NormalInWind):
         closest = -past_fence(watcher)[0]
         return [
+            ("The fence was on from before the takeoff until the landing",
+             all(t.fence_on for t in watcher.log.path if t.armed)),
             (f"The fence stayed quiet (never closer than {closest:.1f} m)",
              watcher.problem is None),
             ("The whole search was flown", flight_exit_code == 0),
@@ -746,8 +848,22 @@ def check(failure, watcher, flight_exit_code=None):
     ]
 
 
+def _without_choice(modes):
+    """The fence may choose either of two modes. After it, the pilot's switch
+    passes LOITER for a moment; that is not a choice."""
+    result = []
+    for mode in modes:
+        if mode in OWN_CHOICES:
+            result.append(TAKEN)
+        elif not (mode == "LOITER" and result and result[-1] == TAKEN):
+            result.append(mode)
+    return tuple(result)
+
+
 def _check_pilot(failure, watcher, flight_exit_code):
     modes = tuple(watcher.modes_after_pilot)
+    if TAKEN in failure.expected_modes:
+        modes = _without_choice(modes)
     results = [
         ("The page showed that the pilot has control",
          any(t.pilot_has_control for t in watcher.log.path)),
@@ -756,7 +872,21 @@ def _check_pilot(failure, watcher, flight_exit_code):
         ("Our program kept the link and saw the landing", flight_exit_code in (1, STOPPED)),
         ("It never went back to the search", not watcher.searched_after_problem),
     ]
-    if failure.problem:
+    if isinstance(failure, PilotGpsJumps):
+        flown = [t for t in watcher.log.path if t.armed]
+        results += [
+            ("The page warned the pilot", watcher.pilot_warning is not None),
+            ("The fence was on before takeoff", flown[0].fence_on is True),
+            ("The pilot turned the fence off", flown[-1].fence_on is False),
+            ("The pilot had control until the landing",
+             watcher.problem == failure.problem and watcher.pilot),
+        ]
+        if isinstance(failure, PilotKeepsTheFence):
+            results.append((
+                f"With the fence on, it took the drone {failure.taken_after_s:.0f} s "
+                "after the jump", failure.taken_after_s < 20,
+            ))
+    elif failure.problem:
         results.append((f"The autopilot acted itself: {watcher.problem}",
                         watcher.problem == failure.problem and not watcher.pilot))
     else:

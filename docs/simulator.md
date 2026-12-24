@@ -48,6 +48,13 @@ Fly the whole survey, return and land. A live map opens in the browser:
 uv run skysearch fly
 ```
 
+The drone takes off, flies every line, returns and lands. The program then
+prints a report (time, distance, battery, highest point, whether it stayed
+inside the area, landing accuracy) and saves a picture of the planned and the
+real path to `output/flight.svg`:
+
+![Planned and flown route in the simulator](images/flight.svg)
+
 Or start and stop the simulated motors on the ground:
 
 ```sh
@@ -57,6 +64,26 @@ uv run skysearch ground-test
 The drone needs some time after starting to find its position. Stop the
 simulator with Ctrl+C.
 
+## Live map and replay
+
+The live map opens in the browser when the flight starts. It shows the field,
+the planned lines, the drone and its path, the ground the camera has already
+seen, and what the drone is doing. When the flight is over, a replay button
+appears. To watch the last flight again later:
+
+```sh
+uv run skysearch replay
+```
+
+- The page is view only. It cannot send anything to the drone.
+- Only this computer can open it, and it needs no internet connection.
+- "Seen" is calculated from the position, height, direction and camera angles.
+  There is no real camera yet, and the drone's tilt is ignored.
+- `skysearch fly --no-browser` flies without opening the page.
+
+**Ctrl+C** during the flight makes the drone return and land; the program ends
+after the landing. Closing the terminal or a normal `kill` does the same.
+
 ## Good to know
 
 - Every start is a fresh drone. Logs go to `~/ardupilot-sitl/run`.
@@ -64,3 +91,4 @@ simulator with Ctrl+C.
   computer. It is only a simulated drone, but prefer a network you trust.
 - ArduPilot's lost-link failsafe (`FS_GCS_ENABLE`) is off by default.
   `skysearch fly` turns it on before every flight.
+- `uv run pytest` runs all tests. Some of them fly in the simulator.

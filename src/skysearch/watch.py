@@ -14,6 +14,8 @@ from skysearch.planner import to_metres
 SAME_POINT_M = 0.5
 LANDING_WITHIN_M = 3.0
 LOST_LINK = "Lost link"
+LOW_BATTERY = "Low battery"
+EMPTY_BATTERY = "Battery almost empty"
 
 
 class Watcher:
@@ -25,13 +27,18 @@ class Watcher:
         self.log = log
         self.flying = False
         self.landed = False
-        self.problem = None  # what went wrong, if the drone said so
+        self._problems = []  # what went wrong, if the drone said so
         self.mode = None
         self.modes_after_problem = []
         self.point = None  # number of the route point it is flying to
         self.searched_after_problem = False
+        self.landing_from = None  # where "land on the spot" began, in metres
         self._landing = False
         self._top_m = 0.0  # the highest point since it turned home
+
+    @property
+    def problem(self):
+        return " + ".join(self._problems) or None
 
     def update(self, telemetry, text=None):
         """Called for every piece of news, in the order the drone sent it."""
@@ -50,7 +57,7 @@ class Watcher:
         if text:
             self._read_text(text)
         if telemetry.mode != self.mode:
-            self._new_mode(telemetry.mode)
+            self._new_mode(telemetry)
         if telemetry.mode == "GUIDED":
             self._find_point(telemetry)
         elif telemetry.mode == "RTL" and not self._landing:
@@ -59,26 +66,44 @@ class Watcher:
     def _read_text(self, text):
         if text.startswith("GCS Failsafe Cleared"):
             self.log.event("Link is back, the search stays off")
-        elif text.startswith("GCS Failsafe"):
-            self.problem = LOST_LINK
-            self.log.event("Lost link", problem=LOST_LINK)
-            # The new mode may arrive before or after the reason for it.
-            if self.mode in ("RTL", "LAND"):
-                self._say_mode()
+        elif text.startswith(("GCS Failsafe", "GCS + Battery Failsafe")):
+            self._add_problem(LOST_LINK)
+        elif text.startswith("Battery 1 is low"):
+            self._add_problem(LOW_BATTERY)
+        elif text.startswith("Battery 1 is critical"):
+            self._add_problem(EMPTY_BATTERY)
 
-    def _new_mode(self, mode):
-        self.mode = mode
+    def _add_problem(self, problem):
+        if problem in self._problems:
+            return
+        if problem == EMPTY_BATTERY and LOW_BATTERY in self._problems:
+            self._problems.remove(LOW_BATTERY)
+        self._problems.append(problem)
+        self.log.event(problem, problem=self.problem)
+        # The new mode may arrive before or after the reason for it. An almost
+        # empty battery means landing, so do not call the old mode its result.
+        if self.mode == "LAND" or (self.mode == "RTL" and problem != EMPTY_BATTERY):
+            self._say_mode()
+
+    def _new_mode(self, telemetry):
+        self.mode = telemetry.mode
+        if self.mode == "LAND" and telemetry.latitude is not None:
+            self.landing_from = to_metres(
+                (telemetry.latitude, telemetry.longitude), self.settings.takeoff
+            )
         self._say_mode()
 
     def _say_mode(self):
         mode = self.mode
-        if self.problem:
+        if self.problem and self.modes_after_problem[-1:] != [mode]:
             self.modes_after_problem.append(mode)
         why = f"{self.problem}: " if self.problem else ""
+        if mode == "LAND" and self.problem == LOW_BATTERY:
+            why = ""  # not the reason for landing; the real one comes in a moment
         if mode == "RTL":
             self.log.event(f"{why}flying home" if why else "Flying home")
         elif mode == "LAND":
-            self.log.event(f"{why}landing on the spot" if why else "Landing on the spot")
+            self.log.event(f"{why}landing here" if why else "Landing here")
 
     def _find_point(self, telemetry):
         """The drone says where it is going, so we know which line it is on."""

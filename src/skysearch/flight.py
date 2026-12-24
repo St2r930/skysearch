@@ -10,7 +10,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from skysearch.drone import DroneError
+from skysearch.drone import BATTERY_CRITICAL, BATTERY_LOW, DroneError
 from skysearch.flightlog import FlightLog
 from skysearch.planner import to_metres
 
@@ -20,6 +20,10 @@ RETURN_TRIES = 3
 ON_GROUND_M = 0.5
 # The drone chose one of these itself: it is already on its way down or home.
 COMING_DOWN = ("RTL", "LAND")
+
+
+# In the order in which the words for them are chosen.
+BATTERY_WORDS = {BATTERY_CRITICAL: "Battery almost empty", BATTERY_LOW: "Low battery"}
 
 
 class StopRequested(Exception):
@@ -73,8 +77,14 @@ class Flight:
                 self.log.event("Stopped early, flying home")
             except Exception as error:  # Whatever went wrong, bring it home.
                 self.problem = str(error)
-                say(f"Problem: {error}. Returning ...")
-                self.log.event("Problem, flying home", problem=self.problem)
+                if self.drone.link_lost:
+                    what = "out of reach"  # we cannot know what it does now
+                elif self.drone.telemetry.mode == "LAND":
+                    what = "landing here"
+                else:
+                    what = "flying home"
+                say(f"Problem: {error}. The drone is {what} ...")
+                self.log.event(f"{error}: {what}", problem=self.problem)
             self._come_home()
 
     # --- Parts of the flight ---
@@ -85,6 +95,7 @@ class Flight:
         drone.set_return(settings.height_m, settings.speed_m_s)
         drone.set_parameter("WP_SPD", settings.speed_m_s)
         drone.set_lost_link_return()
+        drone.set_battery_limits(settings)
         say("Waiting until the drone is ready ...")
         drone.get_ready()
         distance = math.hypot(*self._position())
@@ -147,13 +158,14 @@ class Flight:
             self._wait_for_link()
         self._command_return()
         deadline = time.monotonic() + self._return_limit()
-        landing = False
+        landing = self.drone.telemetry.mode == "LAND"
         while self.drone.telemetry.armed:
             height = self.drone.telemetry.height_m
             above_home = math.hypot(*self._position()) < TAKEOFF_WITHIN_M
             if not landing and above_home and height < self.settings.height_m - 0.5:
                 landing = True
                 self.log.event("Landing")
+            self._land_if_battery_critical()
             if self._stop.is_set():
                 self._stop.clear()
                 say("Already returning. The program ends after landing.")
@@ -172,6 +184,8 @@ class Flight:
             state = self.drone.telemetry
             if not state.armed or state.mode in COMING_DOWN:
                 return
+            if state.battery_state == BATTERY_CRITICAL:
+                return  # flying home is too far, see _land_if_battery_critical
             try:
                 self.drone.set_mode("RTL")
                 return
@@ -179,13 +193,29 @@ class Flight:
                 say(f"Return command failed ({attempt} of {RETURN_TRIES}): {error}")
         raise DroneError("THE DRONE MAY STILL BE FLYING: it did not accept 'return'")
 
+    def _land_if_battery_critical(self):
+        """The drone does this alone, but only once. If one of our commands to
+        fly home crossed its decision on the way, repeat the decision."""
+        state = self.drone.telemetry
+        if state.battery_state != BATTERY_CRITICAL or not state.armed:
+            return
+        if self.problem != BATTERY_WORDS[BATTERY_CRITICAL]:
+            self.problem = BATTERY_WORDS[BATTERY_CRITICAL]
+            say("Battery almost empty. The drone lands where it is.")
+            self.log.event(f"{self.problem}: landing here", problem=self.problem)
+        if state.mode != "LAND":
+            try:
+                self.drone.set_mode("LAND")
+            except DroneError as error:
+                say(f"Landing command failed, trying again: {error}")
+
     def _wait_for_link(self):
         """We cannot reach the drone. Its own protection brings it home.
 
         If the link comes back, the flight home goes on. The search never does.
         """
-        say("No link to the drone. It should now fly home and land by itself.")
-        self.log.event("Lost link: the drone should fly home by itself")
+        say("No link to the drone. It should now come down safely by itself.")
+        self.log.event("Lost link: the drone should come down by itself")
         deadline = time.monotonic() + self._return_limit()
         while self.drone.link_lost:
             if self._stop.is_set():
@@ -199,7 +229,7 @@ class Flight:
             time.sleep(0.05)
         say("The link is back. The search stays off.")
         if self.drone.telemetry.armed:
-            self.log.event("Link is back, still flying home")
+            self.log.event("Link is back, the search stays off")
 
     def _return_limit(self):
         """The longest time that flying home and landing may take."""
@@ -225,7 +255,11 @@ class Flight:
             if self.drone.link_lost:
                 raise DroneError("Link lost")
             if self.drone.telemetry.mode in COMING_DOWN:
-                raise DroneError("The drone stopped the search by itself")
+                time.sleep(0.3)  # the reason may arrive just after the new mode
+                state = self.drone.telemetry.battery_state
+                raise DroneError(
+                    BATTERY_WORDS.get(state, "The drone stopped the search by itself")
+                )
             if time.monotonic() > deadline:
                 raise DroneError(f"Did not reach {description} in time")
             time.sleep(0.05)

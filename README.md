@@ -103,7 +103,23 @@ and then during takeoff. The viewer and the simulator keep running:
 uv run skysearch demo kill
 ```
 
-**Not handled yet:** low battery, bad GPS, a fence and pilot takeover.
+**Low battery:** the drone watches its battery itself, so this also works
+without our program. At the low limit it stops the search and flies home. At
+the critical limit it lands where it is, even if it is already on the way home
+or the link is lost too. It never goes back to the search. This command flies
+three times: low battery, low and then critical on the way home, and critical
+together with a lost link:
+
+```sh
+uv run skysearch demo battery
+```
+
+> **The battery limits are only for the simulator:** 20% or 10.8 V for low, 10%
+> or 10.2 V for critical. They fit the simulated battery and are not safe values
+> for a real drone. The real drone needs its own limits, measured with its real
+> battery. They are in the `[battery]` part of the settings file.
+
+**Not handled yet:** bad GPS, a fence and pilot takeover.
 
 ## Route planner
 

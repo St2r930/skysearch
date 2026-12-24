@@ -24,7 +24,8 @@ def settings_for(corners_m, height_m=10.0, keep_inside=False, margin=0.0):
     """Settings for an area given in metres east and north of takeoff."""
     area = tuple(planner.to_position(corner, TAKEOFF) for corner in corners_m)
     return SurveySettings(
-        area, TAKEOFF, height_m, 5.0, keep_inside, margin, 62.0, 48.0, 0.2
+        area, TAKEOFF, height_m, 5.0, keep_inside, margin, 62.0, 48.0, 0.2,
+        20.0, 10.0, 10.8, 10.2,
     )
 
 
@@ -221,6 +222,10 @@ def test_bad_area_is_refused(corners, reason):
         ("keep_inside = false", "keep_inside = 1", "keep_inside must be"),
         ("takeoff = [", "takeoff = [200, ", "takeoff must be"),
         ("speed_m_s = 5", "speed_m_s =", "not valid TOML"),
+        ("low_percent = 20", "low_percent = 0", "low_percent must be"),
+        ("low_percent = 20", "", "Missing setting: low_percent"),
+        ("critical_percent = 10", "critical_percent = 20", "critical_percent must be below"),
+        ("critical_volts = 10.2", "critical_volts = 11", "critical_volts must be below"),
     ],
 )
 def test_bad_settings_give_a_clear_error(tmp_path, old, new, reason):

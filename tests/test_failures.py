@@ -11,7 +11,7 @@ from fake_drone import FakeDrone
 
 from skysearch import demo, watch
 from skysearch import flight as flight_module
-from skysearch.drone import Drone, DroneError, Listener, Telemetry
+from skysearch.drone import Drone, DroneError, Listener, Telemetry, mavlink
 from skysearch.flight import Flight
 from skysearch.flightlog import FlightLog
 from skysearch.planner import make_plan
@@ -157,7 +157,8 @@ def test_lost_link_brings_the_drone_home(watcher, tmp_path, capfd):
     times = {e["text"]: e["t"] for e in watcher.log.snapshot()["events"]}
     waited = times["Lost link"] - times[f"{failure.announcement}"]
     assert 3 < waited < 7  # the drone decided this alone, after its 5 seconds
-    assert "NOT FINISHED" in capfd.readouterr().out
+    printed = capfd.readouterr().out
+    assert "NOT FINISHED" in printed and "The drone is out of reach" in printed
 
 
 @pytest.mark.parametrize(("instance", "silent_s"), [(22, 2), (23, 4)])
@@ -169,9 +170,10 @@ def test_link_that_comes_back_does_not_restart_the_search(
     need_simulator()
 
     class LinkComesBack(demo.LostLink):
-        def cause(self, flight):
-            super().cause(flight)
-            threading.Timer(silent_s, lambda: super(LinkComesBack, self).after_landing(flight)).start()
+        def cause(self, test):
+            super().cause(test)
+            back = super().after_landing
+            threading.Timer(silent_s, lambda: back(test.flight)).start()
 
     fly_and_fail(LinkComesBack(), watcher, tmp_path, instance)
     said = events(watcher)
@@ -213,3 +215,140 @@ def test_viewer_says_landing_only_when_the_drone_goes_down(watcher):
     assert "Landing" not in events(watcher)
     watcher.update(replace(t, height_m=7.0))
     assert events(watcher)[-1] == "Landing"
+
+
+# --- Low battery ---
+
+
+@pytest.mark.parametrize("mode", ["GUIDED", "RTL"])
+def test_critical_battery_beats_our_own_command_to_fly_home(watcher, mode):
+    """The drone decides to land only once, so we must never undo that."""
+    drone = SilentDrone(mode, silent_s=0)
+    drone.telemetry = replace(drone.telemetry, battery_state="critical")
+    flight = Flight(drone, watcher.plan, watcher.settings)
+    flight._come_home()
+    assert drone.commands == ["LAND"]
+    assert flight.problem == "Battery almost empty"
+
+
+def test_viewer_explains_a_battery_that_gets_worse(watcher):
+    t = Telemetry(armed=True, mode="GUIDED", height_m=8.0,
+                  latitude=-35.3631, longitude=149.1653)
+    home = replace(t, mode="RTL")
+    watcher.update(t)
+    watcher.update(home, "Battery 1 is low 12.60V used 2706 mAh")
+    watcher.update(home, "Battery 1 is critical 12.60V used 3036 mAh")
+    watcher.update(replace(t, mode="LAND"))
+    watcher.update(replace(t, mode="LAND"), "GCS + Battery Failsafe - Continuing Landing")
+    assert events(watcher)[1:] == [
+        "Low battery", "Low battery: flying home",
+        "Battery almost empty", "Battery almost empty: landing here",
+        "Lost link", "Battery almost empty + Lost link: landing here",
+    ]
+    assert watcher.modes_after_problem == ["RTL", "LAND"]
+
+
+class LinkThenCritical(demo.CriticalAndLostLink):
+    """The other order: already flying home because of the link."""
+
+    problem = "Lost link + Battery almost empty"
+    expected_modes = ["RTL", "LAND"]
+
+    def cause(self, test):
+        demo.LostLink.cause(self, test)
+        demo._wait(lambda: test.watcher.mode == "RTL", 60, None, "the flight home")
+        self.make_critical(test)
+
+
+class LowAndLostLink(demo.LowBattery):
+    problem = "Low battery + Lost link"
+
+    def cause(self, test):
+        demo.LostLink.cause(self, test)
+        super().cause(test)
+
+    def after_landing(self, flight):
+        demo.LostLink.after_landing(self, flight)
+
+
+class LowVoltage(demo.LowBattery):
+    volts = 10.5
+
+    def cause(self, test):
+        test.battery.set_parameter("SIM_BATT_VOLTAGE", self.volts)
+
+
+class CriticalVoltage(LowVoltage):
+    volts = 10.0
+    problem = "Battery almost empty"
+    expected_modes = ["LAND"]
+
+
+@pytest.mark.parametrize(("instance", "make"), [
+    (26, demo.LowBattery), (27, demo.LowThenCritical), (28, demo.CriticalAndLostLink),
+    (29, LinkThenCritical), (30, LowAndLostLink), (31, LowVoltage), (32, CriticalVoltage),
+])
+def test_battery_problem_in_the_simulator(watcher, tmp_path, capfd, instance, make):
+    need_simulator()
+    failure = make()
+    fly_and_fail(failure, watcher, tmp_path, instance)
+    printed = capfd.readouterr().out
+    assert "NOT FINISHED" in printed
+    if make in (demo.LowBattery, LowVoltage):
+        assert "NOT FINISHED (Low battery)" in printed
+    if make in (demo.LowThenCritical, CriticalVoltage):
+        assert "NOT FINISHED (Battery almost empty)" in printed
+
+
+class NothingWrong(demo.LostLink):
+    announcement = "TEST: nothing is wrong"
+
+    def cause(self, test):
+        pass
+
+    def after_landing(self, flight):
+        pass
+
+
+@pytest.mark.parametrize(("instance", "field"), [(33, "small_field"), (34, "large_area")])
+def test_normal_flight_does_not_start_the_protection(tmp_path, capfd, instance, field):
+    """The large field is the hard one: it uses most of the simulated battery."""
+    need_simulator()
+    path = SMALL_FIELD.with_name(f"{field}.toml")
+    settings = load_settings(path)
+    plan = make_plan(settings)
+    watcher = watch.Watcher(plan, settings, FlightLog(plan, settings))
+    options = ["--settings", str(path), "--recording", str(tmp_path / "f.json"),
+               "--picture", str(tmp_path / "f.svg")]
+    code = demo.run(NothingWrong(), watcher, options, tmp_path / "sim",
+                    instance=instance, speedup=10)
+    printed = capfd.readouterr().out
+    assert code == 0, printed
+    assert f"finished, {plan.line_count} of {plan.line_count} lines" in printed
+    assert watcher.problem is None
+    left = watcher.log.snapshot()["samples"][-1]["battery"]
+    assert settings.low_percent < left < 95
+
+
+def test_does_not_start_with_an_empty_battery(start_simulator):
+    settings = load_settings(SMALL_FIELD)
+    address = start_simulator(35)
+    with Drone(address) as drone:
+        drone.set_battery_limits(settings)
+        drone.get_ready()
+        drone._command(mavlink.MAV_CMD_BATTERY_RESET, 1, 8)
+        time.sleep(1)
+        with pytest.raises(DroneError, match="(?i)battery"):
+            drone.arm()
+        assert not drone.telemetry.armed
+
+
+def test_viewer_never_gives_low_battery_as_the_reason_to_land(watcher):
+    t = Telemetry(armed=True, mode="RTL", height_m=8.0,
+                  latitude=-35.3631, longitude=149.1653)
+    watcher.update(t, "Battery 1 is low 12.60V used 2706 mAh")
+    watcher.update(replace(t, mode="LAND"))  # the new mode comes first this time
+    watcher.update(replace(t, mode="LAND"), "Battery 1 is critical 12.60V used 3036 mAh")
+    assert events(watcher)[-3:] == [
+        "Landing here", "Battery almost empty", "Battery almost empty: landing here"
+    ]

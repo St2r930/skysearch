@@ -30,3 +30,12 @@ field_of_view_deg = 62
 field_of_view_along_deg = 48
 # How much neighbouring strips share, so no ground is missed (0.2 = 20%).
 overlap = 0.2
+
+[battery]
+# FOR THE SIMULATOR ONLY. The real drone needs its own limits, measured with its
+# real battery.
+# Low: fly home. Critical: land on the spot. Whichever limit is reached first counts.
+low_percent = 20
+critical_percent = 10
+low_volts = 10.8
+critical_volts = 10.2

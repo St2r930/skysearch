@@ -17,6 +17,10 @@ LIMITS = {
     "field_of_view_deg": (10, 150),
     "field_of_view_along_deg": (10, 150),
     "overlap": (0, 0.8),
+    "low_percent": (1, 90),
+    "critical_percent": (1, 90),
+    "low_volts": (3, 60),
+    "critical_volts": (3, 60),
 }
 
 
@@ -31,6 +35,11 @@ class SurveySettings:
     field_of_view_deg: float  # across the flight direction
     field_of_view_along_deg: float
     overlap: float
+    # Battery limits. Low: fly home. Critical: land on the spot.
+    low_percent: float
+    critical_percent: float
+    low_volts: float
+    critical_volts: float
 
 
 def load_settings(path, height_m=None, keep_inside=None):
@@ -46,6 +55,9 @@ def load_settings(path, height_m=None, keep_inside=None):
     camera = data.pop("camera", {})
     if not isinstance(camera, dict):
         raise SettingsError("camera must be a section: [camera]")
+    battery = data.pop("battery", {})
+    if not isinstance(battery, dict):
+        raise SettingsError("battery must be a section: [battery]")
     if height_m is not None:
         data["height_m"] = height_m
     if keep_inside is not None:
@@ -53,21 +65,26 @@ def load_settings(path, height_m=None, keep_inside=None):
     _check_names(data, {"area", "takeoff", "height_m", "speed_m_s",
                         "keep_inside", "edge_margin_m"})
     _check_names(camera, {"field_of_view_deg", "field_of_view_along_deg", "overlap"})
+    _check_names(battery, {"low_percent", "critical_percent", "low_volts", "critical_volts"})
 
     area = data["area"]
     if not isinstance(area, list) or len(area) < 3:
         raise SettingsError("area needs at least 3 corners")
     if not isinstance(data["keep_inside"], bool):
         raise SettingsError("keep_inside must be true or false")
+    numbers = {
+        name: _number(name, value)
+        for name, value in {**data, **camera, **battery}.items()
+        if name in LIMITS
+    }
+    for kind in ("percent", "volts"):
+        if numbers[f"critical_{kind}"] >= numbers[f"low_{kind}"]:
+            raise SettingsError(f"critical_{kind} must be below low_{kind}")
     return SurveySettings(
         keep_inside=data["keep_inside"],
         area=tuple(_position(corner, "area corner") for corner in area),
         takeoff=_position(data["takeoff"], "takeoff"),
-        **{
-            name: _number(name, value)
-            for name, value in {**data, **camera}.items()
-            if name in LIMITS
-        },
+        **numbers,
     )
 
 

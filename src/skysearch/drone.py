@@ -18,6 +18,8 @@ DRONE_NOTICES_AFTER_S = 5  # when the drone notices, on its own clock
 OUR_SYSTEM_ID = 255  # the drone's lost-link protection listens for this number
 VIEWER_SYSTEM_ID = 254  # any other number, so a viewer never counts as our link
 READY_FOR_S = 2.0
+LOW_VOLTAGE_FOR_S = 10  # shorter dips are normal when the motors work hard
+BATTERY_LOW, BATTERY_CRITICAL = "low", "critical"
 
 
 class DroneError(Exception):
@@ -42,6 +44,7 @@ class Telemetry:
     battery_volts: float | None = None
     battery_percent: int | None = None
     battery_used_mah: int | None = None  # since the drone was switched on
+    battery_state: str | None = None  # None, "low" or "critical", says the drone
     target: tuple | None = None  # (latitude, longitude) it is flying to
 
 
@@ -210,8 +213,17 @@ class Listener:
             changes = {"position_good": bool(good and not guessing)}
         elif kind == "BATTERY_STATUS" and message.id == 0:
             changes = {"battery_used_mah": message.current_consumed}
+            if message.charge_state == mavlink.MAV_BATTERY_CHARGE_STATE_CRITICAL:
+                changes["battery_state"] = BATTERY_CRITICAL
+            elif message.charge_state == mavlink.MAV_BATTERY_CHARGE_STATE_LOW:
+                changes["battery_state"] = BATTERY_LOW
         elif kind == "STATUSTEXT":
             self._texts.append(message.text)
+            # The same news as above, but it comes at once.
+            if message.text.startswith("Battery 1 is critical"):
+                changes = {"battery_state": BATTERY_CRITICAL}
+            elif message.text.startswith("Battery 1 is low"):
+                changes = {"battery_state": BATTERY_LOW}
         elif kind == "SYS_STATUS":
             ready = (
                 message.onboard_control_sensors_health
@@ -223,6 +235,8 @@ class Listener:
                 "ready_to_arm": bool(ready),
             }
         with self._lock:
+            if self._telemetry.battery_state == BATTERY_CRITICAL:
+                changes.pop("battery_state", None)  # it never gets better in the air
             self._telemetry = replace(self._telemetry, **changes)
             for waiter in self._waiters:
                 if waiter.message is None and waiter.matches(message):
@@ -310,6 +324,16 @@ class Drone(Listener):
             lambda: self.telemetry.mode == name, self._timeout_s, f"mode {name}"
         )
 
+    def get_parameter(self, name):
+        reply = self._ask(
+            self._link.mav.param_request_read_send,
+            (*self._target, name.encode(), -1),
+            lambda m: m.get_type() == "PARAM_VALUE" and m.param_id == name,
+        )
+        if reply is None:
+            raise DroneError(f"The drone did not tell its setting {name}")
+        return reply.param_value
+
     def set_parameter(self, name, value):
         """Change one ArduCopter setting and check that the drone took it."""
         reply = self._ask(
@@ -343,6 +367,23 @@ class Drone(Listener):
         self.set_parameter("MAV_GCS_SYSID_HI", 0)  # only this one number counts
         self.set_parameter("FS_GCS_TIMEOUT", DRONE_NOTICES_AFTER_S)
         self.set_parameter("FS_GCS_ENABLE", 1)  # 1: fly home
+
+    def set_battery_limits(self, settings):
+        """Low battery: fly home. Critical battery: land on the spot.
+
+        ArduCopter's own value for both is "only warn". The drone acts on each
+        limit once, and "critical" is stronger than "low" and a lost link.
+        """
+        capacity = self.get_parameter("BATT_CAPACITY")
+        if not capacity > 0:
+            raise DroneError("The drone does not know the size of its battery")
+        self.set_parameter("BATT_LOW_TIMER", LOW_VOLTAGE_FOR_S)
+        self.set_parameter("BATT_LOW_VOLT", settings.low_volts)
+        self.set_parameter("BATT_CRT_VOLT", settings.critical_volts)
+        self.set_parameter("BATT_LOW_MAH", capacity * settings.low_percent / 100)
+        self.set_parameter("BATT_CRT_MAH", capacity * settings.critical_percent / 100)
+        self.set_parameter("BATT_FS_LOW_ACT", 2)  # 2: fly home
+        self.set_parameter("BATT_FS_CRT_ACT", 1)  # 1: land
 
     def arm(self):
         """Start the motors. The safety check runs again first."""

@@ -182,7 +182,7 @@ def fly_demo(failure, survey, settings, log, flight_options, speedup):
     log.save(recording)
     results = demo.check(failure, watcher, exit_code)
     if exit_code == 1:
-        print("(An error from the flight program is expected here: we broke its link.)")
+        print("(An error from the flight program is expected here: we caused the problem on purpose.)")
     print(f"\nRESULT: {failure.title}")
     for text, good in results:
         print(f"  {'yes' if good else 'NO '}  {text}")

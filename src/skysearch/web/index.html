@@ -17,11 +17,16 @@
   <main>
     <section class="map">
       <canvas id="map" role="img" aria-label="Map of the field, the planned lines and the drone"></canvas>
+      <div id="untrusted" class="untrusted" role="status" hidden>
+        <b>The drone's position can't be trusted</b>
+        <span id="apart"></span>
+      </div>
       <ul class="legend">
         <li><i class="key field"></i>Field</li>
         <li><i class="key plan"></i>Planned route</li>
         <li><i class="key seen"></i>Ground already seen</li>
         <li><i class="key trail"></i>Drone's path</li>
+        <li><i class="key true"></i>True position (only the simulator knows it)</li>
       </ul>
     </section>
 

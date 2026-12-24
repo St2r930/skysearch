@@ -8,7 +8,7 @@ Everything on the page comes from the drone itself.
 import math
 import time
 
-from skysearch.drone import DroneError, Listener
+from skysearch.drone import GPS_JUMPED, GPS_LOST, DroneError, Listener
 from skysearch.planner import to_metres
 
 SAME_POINT_M = 0.5
@@ -16,6 +16,9 @@ LANDING_WITHIN_M = 3.0
 LOST_LINK = "Lost link"
 LOW_BATTERY = "Low battery"
 EMPTY_BATTERY = "Battery almost empty"
+GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
+# These end in a landing. Flying home is never the drone's answer to them.
+LANDING_REASONS = {EMPTY_BATTERY, *GPS_WORDS.values()}
 
 
 class Watcher:
@@ -33,6 +36,8 @@ class Watcher:
         self.point = None  # number of the route point it is flying to
         self.searched_after_problem = False
         self.landing_from = None  # where "land on the spot" began, in metres
+        self.gps_came_back = False
+        self._position_problem = None
         self._landing = False
         self._top_m = 0.0  # the highest point since it turned home
 
@@ -54,6 +59,14 @@ class Watcher:
             self.log.event("Landed, motors off")
             self.log.finish()
             return
+        if telemetry.position_problem != self._position_problem:
+            self._position_problem = telemetry.position_problem
+            if self._position_problem:
+                self._add_problem(GPS_WORDS[self._position_problem])
+            else:
+                self.gps_came_back = True
+                self.log.event("GPS is back, the drone keeps landing"
+                               if self.mode == "LAND" else "GPS is back")
         if text:
             self._read_text(text)
         if telemetry.mode != self.mode:
@@ -80,9 +93,11 @@ class Watcher:
             self._problems.remove(LOW_BATTERY)
         self._problems.append(problem)
         self.log.event(problem, problem=self.problem)
-        # The new mode may arrive before or after the reason for it. An almost
-        # empty battery means landing, so do not call the old mode its result.
-        if self.mode == "LAND" or (self.mode == "RTL" and problem != EMPTY_BATTERY):
+        # The new mode may arrive before or after the reason for it. Some reasons
+        # mean landing, so do not call flying home their result.
+        if self.mode == "LAND" or (
+            self.mode == "RTL" and problem not in LANDING_REASONS
+        ):
             self._say_mode()
 
     def _new_mode(self, telemetry):
@@ -100,6 +115,8 @@ class Watcher:
         why = f"{self.problem}: " if self.problem else ""
         if mode == "LAND" and self.problem == LOW_BATTERY:
             why = ""  # not the reason for landing; the real one comes in a moment
+        if mode == "RTL" and LANDING_REASONS.issuperset(self._problems):
+            why = ""  # the same: these never make it fly home
         if mode == "RTL":
             self.log.event(f"{why}flying home" if why else "Flying home")
         elif mode == "LAND":

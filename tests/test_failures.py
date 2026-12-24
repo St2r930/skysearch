@@ -275,7 +275,7 @@ class LowVoltage(demo.LowBattery):
     volts = 10.5
 
     def cause(self, test):
-        test.battery.set_parameter("SIM_BATT_VOLTAGE", self.volts)
+        test.control.set_parameter("SIM_BATT_VOLTAGE", self.volts)
 
 
 class CriticalVoltage(LowVoltage):
@@ -352,3 +352,65 @@ def test_viewer_never_gives_low_battery_as_the_reason_to_land(watcher):
     assert events(watcher)[-3:] == [
         "Landing here", "Battery almost empty", "Battery almost empty: landing here"
     ]
+
+
+# --- Lost or wrong GPS ---
+
+
+@pytest.mark.parametrize("problem", ["lost", "jumped"])
+@pytest.mark.parametrize("mode", ["GUIDED", "RTL"])
+def test_bad_position_means_landing_and_never_flying_home(watcher, mode, problem):
+    drone = SilentDrone(mode, silent_s=0)
+    drone.telemetry = replace(drone.telemetry, position_problem=problem)
+    Flight(drone, watcher.plan, watcher.settings)._come_home()
+    assert drone.commands == ["LAND"]
+
+
+def test_gps_that_comes_back_does_not_change_the_decision_to_land(watcher):
+    drone = SilentDrone("GUIDED", silent_s=0)
+    drone.telemetry = replace(drone.telemetry, position_problem="lost")
+    flight = Flight(drone, watcher.plan, watcher.settings)
+    with pytest.raises(DroneError, match="GPS lost"):
+        flight._wait(lambda: False, 5, "a point")
+    drone.telemetry = replace(drone.telemetry, position_problem=None)
+    flight._come_home()
+    assert drone.commands == ["LAND"]
+
+
+class GpsLostInTakeoff(demo.GpsLost):
+    def is_time(self, watcher):
+        path = watcher.log.path
+        return bool(path) and path[-1].height_m > 3
+
+
+@pytest.mark.parametrize(("instance", "make"), [
+    (71, demo.GpsLost), (72, demo.GpsJumped), (73, demo.GpsLostOnWayHome),
+    (74, demo.GpsComesBack), (75, demo.GpsAndLinkLost), (76, GpsLostInTakeoff),
+])
+def test_gps_problem_in_the_simulator(watcher, tmp_path, capfd, instance, make):
+    need_simulator()
+    failure = make()
+    fly_and_fail(failure, watcher, tmp_path, instance)
+    said = events(watcher)
+    assert said[-1] == "Landed, motors off"
+    assert "NOT FINISHED" in capfd.readouterr().out
+    samples = watcher.log.snapshot()["samples"]
+    assert not all(s["trusted"] for s in samples)
+    assert all(s["true"] for s in samples[5:])
+    if make is not demo.GpsAndLinkLost:
+        assert "flying home" not in " ".join(said[said.index(failure.problem):])
+
+
+class Windy(NothingWrong):
+    needs_control = True
+    wind_m_s = 5
+
+
+def test_wind_alone_does_not_start_the_gps_protection(watcher, tmp_path, capfd):
+    need_simulator()
+    options = ["--settings", str(SMALL_FIELD), "--recording", str(tmp_path / "f.json"),
+               "--picture", str(tmp_path / "f.svg")]
+    code = demo.run(Windy(), watcher, options, tmp_path / "sim", instance=77, speedup=5)
+    assert code == 0, capfd.readouterr().out
+    assert watcher.problem is None
+    assert all(s["trusted"] for s in watcher.log.snapshot()["samples"])

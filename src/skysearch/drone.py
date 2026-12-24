@@ -19,6 +19,8 @@ OUR_SYSTEM_ID = 255  # the drone's lost-link protection listens for this number
 VIEWER_SYSTEM_ID = 254  # any other number, so a viewer never counts as our link
 READY_FOR_S = 2.0
 LOW_VOLTAGE_FOR_S = 10  # shorter dips are normal when the motors work hard
+GPS_LOST_AFTER_S = 1.0  # on the drone's clock; one missing message is no problem
+GPS_LOST, GPS_JUMPED = "lost", "jumped"
 BATTERY_LOW, BATTERY_CRITICAL = "low", "critical"
 
 
@@ -45,6 +47,10 @@ class Telemetry:
     battery_percent: int | None = None
     battery_used_mah: int | None = None  # since the drone was switched on
     battery_state: str | None = None  # None, "low" or "critical", says the drone
+    position_problem: str | None = None  # in the air: None, "lost" or "jumped"
+    # Where a simulated drone really is. Only for showing and checking: a real
+    # drone does not have this, so nothing that flies may use it.
+    true_position: tuple | None = None  # (latitude, longitude)
     target: tuple | None = None  # (latitude, longitude) it is flying to
 
 
@@ -77,6 +83,7 @@ class Listener:
         self.on_position = None  # called with Telemetry for every new position
         self.on_change = None  # called with (Telemetry, text or None) for all news
         self.radio_off = False  # for tests: nothing gets out, nothing comes in
+        self._gps_bad_since = None  # on the drone's clock
         self._texts = deque(maxlen=5)  # the drone's latest text messages
         self._lock = threading.Lock()
         self._send_lock = threading.Lock()
@@ -207,10 +214,15 @@ class Listener:
             changes = {"target": (message.lat_int / 1e7, message.lon_int / 1e7)}
         elif kind == "GPS_RAW_INT":
             changes = {"satellites": message.satellites_visible}
+            changes |= self._watch_gps_fix(message.fix_type >= mavlink.GPS_FIX_TYPE_3D_FIX)
+        elif kind == "SIMSTATE":
+            changes = {"true_position": (message.lat / 1e7, message.lng / 1e7)}
         elif kind == "EKF_STATUS_REPORT":
             good = message.flags & mavlink.EKF_POS_HORIZ_ABS
             guessing = message.flags & mavlink.EKF_CONST_POS_MODE
             changes = {"position_good": bool(good and not guessing)}
+            if message.flags & mavlink.EKF_GPS_GLITCHING:
+                changes |= self._gps_jumped()
         elif kind == "BATTERY_STATUS" and message.id == 0:
             changes = {"battery_used_mah": message.current_consumed}
             if message.charge_state == mavlink.MAV_BATTERY_CHARGE_STATE_CRITICAL:
@@ -219,6 +231,8 @@ class Listener:
                 changes["battery_state"] = BATTERY_LOW
         elif kind == "STATUSTEXT":
             self._texts.append(message.text)
+            if message.text.startswith("GPS Glitch"):
+                changes = self._gps_jumped()
             # The same news as above, but it comes at once.
             if message.text.startswith("Battery 1 is critical"):
                 changes = {"battery_state": BATTERY_CRITICAL}
@@ -251,6 +265,32 @@ class Listener:
         text = message.text if kind == "STATUSTEXT" else None
         if self.on_change and (changes or text):
             self.on_change(telemetry, text)
+
+    def _watch_gps_fix(self, has_fix):
+        """GPS that stays away is a problem. GPS that comes back is good news."""
+        now = self._telemetry
+        if not now.armed or now.position_problem == GPS_JUMPED:
+            return {}
+        if has_fix:
+            self._gps_bad_since = None
+            return {"position_problem": None} if now.position_good else {}
+        if self._gps_bad_since is None:
+            self._gps_bad_since = now.clock_s
+        elif now.clock_s - self._gps_bad_since >= GPS_LOST_AFTER_S:
+            return {"position_problem": GPS_LOST}
+        return {}
+
+    def _gps_jumped(self):
+        """GPS disagrees with the drone's own movement sensors.
+
+        This is remembered until the end of the flight. After about 10 seconds
+        the drone starts to believe the wrong position and reports that
+        everything is fine again.
+        """
+        now = self._telemetry
+        if not now.armed or now.position_problem or self._gps_bad_since is not None:
+            return {}
+        return {"position_problem": GPS_JUMPED}
 
 
 class Drone(Listener):
@@ -384,6 +424,18 @@ class Drone(Listener):
         self.set_parameter("BATT_CRT_MAH", capacity * settings.critical_percent / 100)
         self.set_parameter("BATT_FS_LOW_ACT", 2)  # 2: fly home
         self.set_parameter("BATT_FS_CRT_ACT", 1)  # 1: land
+
+    def set_position_loss_landing(self):
+        """Without a trusted position: land, never fly home.
+
+        ArduCopter reacts alone only after 8 seconds without GPS, and not at
+        all to a jump. So the flight program watches GPS too and is faster.
+        """
+        self.set_parameter("FS_EKF_ACTION", 1)  # 1: land
+        self.set_parameter("FS_DR_ENABLE", 1)  # 1: land; ArduCopter's own is fly home
+        # 16 is ArduCopter's own value. 8: once landing, a new problem (link,
+        # battery) does not change that to flying home.
+        self.set_parameter("FS_OPTIONS", 16 + 8)
 
     def arm(self):
         """Start the motors. The safety check runs again first."""

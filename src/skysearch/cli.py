@@ -133,6 +133,10 @@ def watch_only(options):
 def run_demo(options):
     """Cause a failure in a simulator of its own and show it on the map."""
     failures = [make() for make in demo.FAILURES[options.failure]]
+    for failure in failures:
+        if options.wind is not None:
+            failure.wind_m_s = options.wind
+            failure.needs_control = True
     settings = read_settings(options)
     survey = make_plan(settings)
     flight_options = ["--settings", options.settings]
@@ -152,8 +156,11 @@ def run_demo(options):
                 log = FlightLog(survey, settings)  # the page starts again
             print(f"\nFLIGHT {number} of {len(failures)}: {failure.title}. "
                   "It happens by itself.", flush=True)
+            speed = options.speedup or failure.speedup
+            print(f"Wind: {failure.wind_m_s:g} m/s. "
+                  f"Speed: {speed} x real time.", flush=True)
             all_good &= fly_demo(failure, survey, settings, log, flight_options,
-                                 options.speedup)
+                                 options.speedup or failure.speedup)
         everything_flown = True
         if view and options.browser:
             print("\nThe page has a Replay button now. Press Ctrl+C to close.", flush=True)
@@ -186,6 +193,9 @@ def fly_demo(failure, survey, settings, log, flight_options, speedup):
     print(f"\nRESULT: {failure.title}")
     for text, good in results:
         print(f"  {'yes' if good else 'NO '}  {text}")
+    if isinstance(failure, demo.GpsLost):
+        print(f"  It really landed {demo.drift(failure, watcher):.0f} m from where GPS "
+              f"failed, in {failure.wind_m_s:g} m/s wind.")
     print(f"Watch it again: uv run skysearch replay --recording {recording}", flush=True)
     return all(good for _, good in results)
 
@@ -287,7 +297,8 @@ def make_parser():
         "demo", parents=[survey, browser], help="cause a failure and watch the drone"
     )
     command.add_argument("failure", choices=demo.FAILURES)
-    command.add_argument("--speedup", type=int, default=1, help="faster than real time")
+    command.add_argument("--speedup", type=int, help="faster than real time")
+    command.add_argument("--wind", type=float, help="simulated wind in m/s")
     command.set_defaults(run=run_demo)
 
     for name, action, parents, text in [

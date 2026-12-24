@@ -76,7 +76,15 @@ class FlightLog:
             "t": t.clock_s, "x": round(x, 3), "y": round(y, 3),
             "height": t.height_m, "heading": t.heading_deg, "speed": t.speed_m_s,
             "battery": t.battery_percent, "armed": t.armed,
+            "trusted": t.position_problem is None,
+            "true": self._true_position(t),
         }
+
+    def _true_position(self, t):
+        """Only the simulator knows this. None: not known."""
+        if t.true_position is None:
+            return None
+        return [round(v, 3) for v in to_metres(t.true_position, self._settings.takeoff)]
 
     def save(self, path):
         path = Path(path)

@@ -150,7 +150,7 @@ def flight_along(points, settings, **changes):
     for second, (x, y, height) in enumerate(points):
         latitude, longitude = to_position((x, y), settings.takeoff)
         path.append(Telemetry(
-            mode="GUIDED", armed=True, latitude=latitude, longitude=longitude,
+            mode="GUIDED", armed=True, position_good=True, latitude=latitude, longitude=longitude,
             height_m=height, clock_s=100.0 + second, battery_percent=90 - second,
             battery_used_mah=50 + 10 * second,
         ))
@@ -177,6 +177,23 @@ def test_report_says_when_the_drone_left_the_field(survey):
     settings, plan = survey
     flight = flight_along([(0, 0, 8), (0, -9, 8), (0, 0, 0)], settings)
     assert "NO, up to 4.0 m outside" in make_report(plan, settings, flight).text
+
+
+def test_report_does_not_use_a_position_that_cannot_be_trusted(survey):
+    settings, plan = survey
+    flight = flight_along([(0, 0, 8), (5, 0, 8), (0, 0, 0)], settings)
+    flight.path[1] = replace(flight.path[1], position_problem="lost")
+    text = make_report(plan, settings, flight).text
+    assert text.count("NOT KNOWN, the position could not be trusted") == 2
+    assert "from the takeoff point" not in text
+
+
+def test_report_does_not_guess_what_happened_without_a_link(survey):
+    settings, plan = survey
+    flight = flight_along([(0, 0, 8), (5, 0, 8), (0, 0, 0)], settings)
+    flight.path[2] = replace(flight.path[2], clock_s=150)
+    text = make_report(plan, settings, flight).text
+    assert "Stayed inside:   NOT KNOWN, the link was lost" in text
 
 
 def test_report_without_a_flight(survey):

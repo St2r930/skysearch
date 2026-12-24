@@ -2,9 +2,11 @@
 
 import math
 from dataclasses import dataclass
+from itertools import pairwise
 
 from skysearch.planner import gap_to_edge, to_metres
 
+LINK_GAP_S = 3  # a longer pause between two positions means a lost link
 GPS_NOISE_M = 0.2  # smaller movements are not counted as distance
 
 
@@ -38,7 +40,13 @@ def make_report(plan, settings, flight):
         result = f"NOT FINISHED ({flight.problem})"
     else:
         result = "finished"
-    if gap >= 0:
+    landed = f"{landing_error:.2f} m from the takeoff point"
+    if any(t.position_problem for t in records) or not flight.path[-1].position_good:
+        # The drone's own position is wrong, so nothing can be said from it.
+        inside = landed = "NOT KNOWN, the position could not be trusted"
+    elif any(b.clock_s - a.clock_s > LINK_GAP_S for a, b in pairwise(records)):
+        inside = "NOT KNOWN, the link was lost for a while"
+    elif gap >= 0:
         inside = f"yes, never closer than {gap:.1f} m to the edge"
     else:
         inside = f"NO, up to {-gap:.1f} m outside"
@@ -50,7 +58,7 @@ def make_report(plan, settings, flight):
         f"Battery used:    {_battery(first, last)}",
         f"Highest point:   {highest:.1f} m (planned {plan.height_m:g} m)",
         f"Stayed inside:   {inside}",
-        f"Landed:          {landing_error:.2f} m from the takeoff point",
+        f"Landed:          {landed}",
     ])
     caption = f"{highest:.1f} m highest · {distance:.0f} m · {time_s / 60:.1f} min"
     if flight.problem:

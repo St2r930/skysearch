@@ -119,7 +119,35 @@ uv run skysearch demo battery
 > for a real drone. The real drone needs its own limits, measured with its real
 > battery. They are in the `[battery]` part of the settings file.
 
-**Not handled yet:** bad GPS, a fence and pilot takeover.
+**GPS lost or wrong:** without a position the drone can't find the way home, so
+it lands where it is. The flight program watches for two things: no GPS for one
+second, and a position that suddenly jumps. It lands in both cases, also on the
+way home, and keeps landing if GPS comes back. If the link is lost too, the
+drone has to find out by itself. That takes about 8 seconds, so it drifts
+further. This command flies all five cases in light wind:
+
+```sh
+uv run skysearch demo gps
+```
+
+The map warns when the position can't be trusted. It shows where the drone
+thinks it is, and separately its true position, which only the simulator knows.
+
+How far the drone really moved between the failure and the landing. One flight
+each, from 8 m height in steady simulated wind. About 6 m of it is braking:
+
+| Wind | GPS lost | GPS and link lost |
+| --- | --- | --- |
+| 0 m/s | 10 m | 15 m |
+| 3 m/s | 23 m | 55 m |
+| 5 m/s | 35 m | 90 m |
+
+Two limits remain. A jump of 5 m was noticed, but one of 3 m was not: the drone
+finished the search 3 m to the side. And if the position jumps while the link is
+lost, nobody tells the drone to land. It flies home by the wrong position: after
+a jump of 30 m it landed 30 m from the takeoff point.
+
+**Not handled yet:** a fence and pilot takeover.
 
 ## Route planner
 

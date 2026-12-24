@@ -10,7 +10,13 @@ import threading
 import time
 from contextlib import contextmanager
 
-from skysearch.drone import BATTERY_CRITICAL, BATTERY_LOW, DroneError
+from skysearch.drone import (
+    BATTERY_CRITICAL,
+    BATTERY_LOW,
+    GPS_JUMPED,
+    GPS_LOST,
+    DroneError,
+)
 from skysearch.flightlog import FlightLog
 from skysearch.planner import to_metres
 
@@ -22,8 +28,17 @@ ON_GROUND_M = 0.5
 COMING_DOWN = ("RTL", "LAND")
 
 
-# In the order in which the words for them are chosen.
+GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
 BATTERY_WORDS = {BATTERY_CRITICAL: "Battery almost empty", BATTERY_LOW: "Low battery"}
+
+
+def reason_to_land(state):
+    """Why flying home is not safe now, or None."""
+    if state.position_problem:
+        return GPS_WORDS[state.position_problem]
+    if state.battery_state == BATTERY_CRITICAL:
+        return BATTERY_WORDS[BATTERY_CRITICAL]
+    return None
 
 
 class StopRequested(Exception):
@@ -39,6 +54,7 @@ class Flight:
         self.lines_flown = 0
         self.problem = None  # why the survey ended early, if it did
         self.stopped_by_user = False
+        self._land_reason = None  # once set, it stays: GPS may come back
         self._stop = threading.Event()
 
     @property
@@ -79,7 +95,7 @@ class Flight:
                 self.problem = str(error)
                 if self.drone.link_lost:
                     what = "out of reach"  # we cannot know what it does now
-                elif self.drone.telemetry.mode == "LAND":
+                elif self.drone.telemetry.mode == "LAND" or self._must_land():
                     what = "landing here"
                 else:
                     what = "flying home"
@@ -96,6 +112,7 @@ class Flight:
         drone.set_parameter("WP_SPD", settings.speed_m_s)
         drone.set_lost_link_return()
         drone.set_battery_limits(settings)
+        drone.set_position_loss_landing()
         say("Waiting until the drone is ready ...")
         drone.get_ready()
         distance = math.hypot(*self._position())
@@ -165,7 +182,7 @@ class Flight:
             if not landing and above_home and height < self.settings.height_m - 0.5:
                 landing = True
                 self.log.event("Landing")
-            self._land_if_battery_critical()
+            self._land_if_needed()
             if self._stop.is_set():
                 self._stop.clear()
                 say("Already returning. The program ends after landing.")
@@ -184,8 +201,8 @@ class Flight:
             state = self.drone.telemetry
             if not state.armed or state.mode in COMING_DOWN:
                 return
-            if state.battery_state == BATTERY_CRITICAL:
-                return  # flying home is too far, see _land_if_battery_critical
+            if self._must_land():
+                return  # flying home is not safe, see _land_if_needed
             try:
                 self.drone.set_mode("RTL")
                 return
@@ -193,16 +210,21 @@ class Flight:
                 say(f"Return command failed ({attempt} of {RETURN_TRIES}): {error}")
         raise DroneError("THE DRONE MAY STILL BE FLYING: it did not accept 'return'")
 
-    def _land_if_battery_critical(self):
-        """The drone does this alone, but only once. If one of our commands to
-        fly home crossed its decision on the way, repeat the decision."""
+    def _land_if_needed(self):
+        """Land on the spot when flying home is not safe.
+
+        Bad position: the drone alone would notice too late or not at all.
+        Critical battery: the drone lands alone, but it decides that only once.
+        If one of our commands crossed its decision, this repeats it.
+        """
         state = self.drone.telemetry
-        if state.battery_state != BATTERY_CRITICAL or not state.armed:
+        reason = self._must_land()
+        if not reason or not state.armed:
             return
-        if self.problem != BATTERY_WORDS[BATTERY_CRITICAL]:
-            self.problem = BATTERY_WORDS[BATTERY_CRITICAL]
-            say("Battery almost empty. The drone lands where it is.")
-            self.log.event(f"{self.problem}: landing here", problem=self.problem)
+        if self.problem != reason:
+            self.problem = reason
+            say(f"{reason}. The drone lands where it is.")
+            self.log.event(f"{reason}: landing here", problem=reason)
         if state.mode != "LAND":
             try:
                 self.drone.set_mode("LAND")
@@ -230,6 +252,8 @@ class Flight:
         say("The link is back. The search stays off.")
         if self.drone.telemetry.armed:
             self.log.event("Link is back, the search stays off")
+        else:
+            time.sleep(1)  # landed: get all the news, for an honest report
 
     def _return_limit(self):
         """The longest time that flying home and landing may take."""
@@ -248,12 +272,19 @@ class Flight:
         if self._stop.is_set():
             raise StopRequested
 
+    def _must_land(self):
+        """Why the drone must land where it is, or None. Never taken back."""
+        self._land_reason = self._land_reason or reason_to_land(self.drone.telemetry)
+        return self._land_reason
+
     def _wait(self, condition, timeout_s, description):
         deadline = time.monotonic() + timeout_s
         while not condition():
             self._check_stop()
             if self.drone.link_lost:
                 raise DroneError("Link lost")
+            if self.drone.telemetry.position_problem:
+                raise DroneError(self._must_land())
             if self.drone.telemetry.mode in COMING_DOWN:
                 time.sleep(0.3)  # the reason may arrive just after the new mode
                 state = self.drone.telemetry.battery_state

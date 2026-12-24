@@ -118,7 +118,8 @@ function stateAt(time) {
 function between(a, b, part) {
   const mix = (name) => a[name] + (b[name] - a[name]) * part;
   const turn = turnBetween(a, b);
-  return { ...a, x: mix("x"), y: mix("y"), height: mix("height"), speed: mix("speed"), heading: a.heading + turn * part };
+  const real = a.true && b.true ? [0, 1].map((i) => a.true[i] + (b.true[i] - a.true[i]) * part) : a.true;
+  return { ...a, true: real, x: mix("x"), y: mix("y"), height: mix("height"), speed: mix("speed"), heading: a.heading + turn * part };
 }
 
 /** Change of direction in degrees, the short way round. */
@@ -148,8 +149,15 @@ function footprint(s) {
   ]);
 }
 
-/** The camera counts only near the planned height, not while taking off. */
-const cameraCounts = (s) => s.armed && s.height >= 0.8 * flight.height_m;
+/** Old recordings do not say it, then the position counts as good. */
+const isTrusted = (s) => s.trusted !== false;
+
+/** How far the drone is from where it thinks it is. */
+const metresApart = (s) => (s.true ? Math.hypot(s.true[0] - s.x, s.true[1] - s.y) : 0);
+
+/** The camera counts only near the planned height, not while taking off, and
+ * only if we know where the drone is. */
+const cameraCounts = (s) => s.armed && isTrusted(s) && s.height >= 0.8 * flight.height_m;
 
 // The field is divided into small squares, each seen or not seen yet. A second,
 // hidden picture collects the coloured ground.
@@ -234,7 +242,10 @@ function trace(p, points, closed = false) {
 function makeView(width, height) {
   const border = (flight.height_m * Math.max(flight.view_across, flight.view_along)) / 4;
   const points = [...flight.area, ...flight.route, [0, 0]];
-  for (let i = 0; i < samples.length; i += 4) points.push([samples[i].x, samples[i].y]);
+  for (let i = 0; i < samples.length; i += 4) {
+    points.push([samples[i].x, samples[i].y]);
+    if (samples[i].true && samples[i].armed) points.push(samples[i].true);
+  }
   let [left, right, bottom, top] = [Infinity, -Infinity, Infinity, -Infinity];
   for (const [x, y] of points) {
     left = Math.min(left, x - border);
@@ -243,10 +254,12 @@ function makeView(width, height) {
     top = Math.max(top, y + border);
   }
   const room = 56; // for the legend below the map
-  const scale = Math.min(width / (right - left), (height - room) / (top - bottom));
+  const above = samples.every(isTrusted) ? 0 : 90; // for the warning
+  const scale = Math.min(width / (right - left), (height - room - above) / (top - bottom));
   const [cx, cy] = [(left + right) / 2, (bottom + top) / 2];
-  const place = ([x, y]) => [width / 2 + (x - cx) * scale, (height - room) / 2 - (y - cy) * scale];
-  const back = (px, py) => [cx + (px - width / 2) / scale, cy - (py - (height - room) / 2) / scale];
+  const middle = (height - room + above) / 2;
+  const place = ([x, y]) => [width / 2 + (x - cx) * scale, middle - (y - cy) * scale];
+  const back = (px, py) => [cx + (px - width / 2) / scale, cy - (py - middle) / scale];
   return { scale, place, back };
 }
 
@@ -319,9 +332,50 @@ function draw(now) {
       pen.stroke();
     }
     drawTakeoff(view.place([0, 0]));
-    drawDrone(view.place([state.x, state.y]), state, now);
+    const here = view.place([state.x, state.y]);
+    if (isTrusted(state)) drawDrone(here, state, now);
+    else {
+      // The drone's own idea is only a pale picture; the green ring is real.
+      pen.globalAlpha = 0.45;
+      drawDrone(here, state, now);
+      pen.globalAlpha = 1;
+      drawTruth(view, state, count);
+      label("The drone thinks it is here", here, 40, colour("ink"));
+    }
   }
   drawScale(width, height, step, view.scale);
+}
+
+/** The true path since the position went bad, and the true place now. */
+function drawTruth(view, state, count) {
+  if (!state.true) return;
+  const first = samples.findIndex((s) => !isTrusted(s));
+  const path = samples.slice(Math.max(0, first - 1), count).filter((s) => s.true).map((s) => view.place(s.true));
+  const [x, y] = view.place(state.true);
+  trace(pen, [...path, [x, y]]);
+  pen.strokeStyle = pen.fillStyle = colour("good");
+  pen.lineWidth = 3;
+  pen.stroke();
+  pen.beginPath();
+  pen.arc(x, y, 5, 0, 7);
+  pen.fill();
+  pen.beginPath();
+  pen.arc(x, y, 24, 0, 7);
+  pen.stroke();
+  label("True position (simulator)", [x, y], -36, colour("good"));
+}
+
+function label(text, [x, y], below, ink) {
+  pen.font = "600 15px system-ui, sans-serif";
+  pen.textAlign = "center";
+  pen.textBaseline = "middle";
+  const half = pen.measureText(text).width / 2 + 8;
+  const middle = Math.max(half, Math.min(canvas.clientWidth - half, x));
+  pen.lineWidth = 5;
+  pen.strokeStyle = colour("page");
+  pen.strokeText(text, middle, y + below);
+  pen.fillStyle = ink;
+  pen.fillText(text, middle, y + below);
 }
 
 function drawTakeoff([x, y]) {
@@ -419,6 +473,8 @@ function showNumbers() {
   $("seen-bar").style.width = `${seen.percent()}%`;
   if (!samples.length) return;
   const s = stateAt(clock);
+  $("untrusted").hidden = isTrusted(s);
+  put("apart", s.true ? `It is really ${metresApart(s).toFixed(0)} m from where it thinks it is.` : "Nobody knows where it really is.");
   put("height", Math.max(0, s.height).toFixed(1));
   put("speed", s.speed.toFixed(1));
   if (s.battery !== null && s.battery >= 0) {

@@ -71,6 +71,15 @@ uv run skysearch watch
 It keeps working without the flight program. It sends no heartbeat, so the
 drone does not mistake it for the flight program.
 
+**Flight program killed:** if our program ends by force (`kill -9`), crashes or
+the computer stops, the drone hears no heartbeat and does the same. This
+command flies twice and kills only the flight program, first during the search
+and then during takeoff. The viewer and the simulator keep running:
+
+```sh
+uv run skysearch demo kill
+```
+
 **Not handled yet:** low battery, bad GPS, a fence and pilot takeover.
 
 ## Route planner

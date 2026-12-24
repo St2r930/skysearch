@@ -31,6 +31,7 @@ class Watcher:
         self.point = None  # number of the route point it is flying to
         self.searched_after_problem = False
         self._landing = False
+        self._top_m = 0.0  # the highest point since it turned home
 
     def update(self, telemetry, text=None):
         """Called for every piece of news, in the order the drone sent it."""
@@ -102,9 +103,11 @@ class Watcher:
         if telemetry.latitude is None:
             return
         position = to_metres((telemetry.latitude, telemetry.longitude), self.settings.takeoff)
+        # It may first climb to the return height, so wait until it goes down.
+        self._top_m = max(self._top_m, telemetry.height_m)
         if (
             math.hypot(*position) < LANDING_WITHIN_M
-            and telemetry.height_m < self.settings.height_m - 0.5
+            and telemetry.height_m < self._top_m - 0.5
         ):
             self._landing = True
             self.log.event("Landing")

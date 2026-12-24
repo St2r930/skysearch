@@ -21,6 +21,7 @@ from skysearch.settings import SettingsError, load_settings
 DEFAULT_ADDRESS = "tcp:127.0.0.1:5760"
 VIEWER_ADDRESS = "tcp:127.0.0.1:5762"  # the simulator's second connection
 STOPPED = 130  # the usual exit code after Ctrl+C
+NEXT_FLIGHT_AFTER_S = 6
 DEFAULT_RECORDING = "output/last_flight.json"
 DEFAULT_SETTINGS = "config/small_field.toml"
 
@@ -72,7 +73,7 @@ def fly(drone, options):
     survey = make_plan(settings)
     log = FlightLog(survey, settings)
     # In a demo the separate viewer shows the page, so do not open a second one.
-    view = None if options.allow_failures else open_live_view(log, options.browser)
+    view = None if options.allow_failures else open_live_view(log.snapshot, options.browser)
     flight = Flight(drone, survey, settings, log)
     try:
         flight.run()
@@ -94,10 +95,10 @@ def fly(drone, options):
         raise DroneError(f"The survey was not finished: {flight.problem}")
 
 
-def open_live_view(log, open_browser):
+def open_live_view(snapshot, open_browser):
     """Show the flight in the browser. Without it, the flight still works."""
     try:
-        view = LiveView(log.snapshot)
+        view = LiveView(snapshot)
     except OSError as error:
         print(f"The live map is not available: {error}")
         return None
@@ -114,7 +115,7 @@ def watch_only(options):
     log = FlightLog(survey, settings)
     log.event("Waiting for a flight")
     watcher = watch.Watcher(survey, settings, log)
-    view = open_live_view(log, options.browser)
+    view = open_live_view(log.snapshot, options.browser)
     print("View only. Waiting for a flight. Press Ctrl+C to close.", flush=True)
     listener = None
     try:
@@ -130,46 +131,63 @@ def watch_only(options):
 
 
 def run_demo(options):
-    """Cause one failure in a simulator of its own and show it on the map."""
-    failure = demo.FAILURES[options.failure]()
+    """Cause a failure in a simulator of its own and show it on the map."""
+    failures = [make() for make in demo.FAILURES[options.failure]]
     settings = read_settings(options)
     survey = make_plan(settings)
-    log = FlightLog(survey, settings)
-    log.event("Getting ready")
-    watcher = watch.Watcher(survey, settings, log)
-    folder = Path("output/demo")
-    recording = folder / f"{options.failure}.json"
-    flight_options = [
-        "--settings", options.settings, "--recording", str(recording),
-        "--picture", str(folder / f"{options.failure}.svg"),
-    ]
+    flight_options = ["--settings", options.settings]
     if options.height is not None:
         flight_options += ["--height", str(options.height)]
     if options.keep_inside is not None:
         flight_options.append("--keep-inside" if options.keep_inside else "--no-keep-inside")
-    print(f"TEST: {failure.title}. It happens by itself on line 2.", flush=True)
-    view = open_live_view(log, options.browser)
+
+    log = FlightLog(survey, settings)
+    view = open_live_view(lambda start: log.snapshot(start), options.browser)
+    all_good, everything_flown = True, False
     try:
-        demo.run(failure, watcher, flight_options, folder / "simulator",
-                 speedup=options.speedup)
-        log.save(recording)
-        results = demo.check(failure, watcher)
-        print("(An error from the flight program is expected here: we broke its link.)")
-        print(f"\nRESULT: {failure.title}")
-        for text, good in results:
-            print(f"  {'yes' if good else 'NO '}  {text}")
+        for number, failure in enumerate(failures, 1):
+            if number > 1:
+                print("\nThe next flight starts in a moment.", flush=True)
+                time.sleep(NEXT_FLIGHT_AFTER_S)  # time to look at the landing
+                log = FlightLog(survey, settings)  # the page starts again
+            print(f"\nFLIGHT {number} of {len(failures)}: {failure.title}. "
+                  "It happens by itself.", flush=True)
+            all_good &= fly_demo(failure, survey, settings, log, flight_options,
+                                 options.speedup)
+        everything_flown = True
         if view and options.browser:
-            print("The page has a Replay button now. Press Ctrl+C to close.", flush=True)
+            print("\nThe page has a Replay button now. Press Ctrl+C to close.", flush=True)
             while True:
                 time.sleep(1)
     except KeyboardInterrupt:
-        if not watcher.landed:
+        if not everything_flown:
             raise
     finally:
         if view:
             view.close(wait_s=0)
-    if not all(good for _, good in results):
+    if not all_good:
         raise DroneError("The drone did not do what it should")
+
+
+def fly_demo(failure, survey, settings, log, flight_options, speedup):
+    """One flight with one failure. True if the drone did everything right."""
+    log.event("Getting ready")
+    watcher = watch.Watcher(survey, settings, log)
+    folder = Path("output/demo")
+    recording = folder / f"{failure.name}.json"
+    files = ["--recording", str(recording), "--picture", str(folder / f"{failure.name}.svg")]
+    exit_code = demo.run(
+        failure, watcher, flight_options + files, folder / "simulator", speedup=speedup
+    )
+    log.save(recording)
+    results = demo.check(failure, watcher, exit_code)
+    if exit_code == 1:
+        print("(An error from the flight program is expected here: we broke its link.)")
+    print(f"\nRESULT: {failure.title}")
+    for text, good in results:
+        print(f"  {'yes' if good else 'NO '}  {text}")
+    print(f"Watch it again: uv run skysearch replay --recording {recording}", flush=True)
+    return all(good for _, good in results)
 
 
 def replay(options):

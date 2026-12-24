@@ -139,8 +139,9 @@ def test_the_search_ends_if_the_drone_goes_home_by_itself(watcher):
 def fly_and_fail(failure, watcher, tmp_path, instance):
     options = ["--settings", str(SMALL_FIELD), "--recording", str(tmp_path / "f.json"),
                "--picture", str(tmp_path / "f.svg")]
-    demo.run(failure, watcher, options, tmp_path / "sim", instance=instance, speedup=5)
-    assert all(good for _, good in demo.check(failure, watcher)), events(watcher)
+    code = demo.run(failure, watcher, options, tmp_path / "sim", instance=instance, speedup=5)
+    results = demo.check(failure, watcher, code)
+    assert all(good for _, good in results), (results, events(watcher))
 
 
 def need_simulator():
@@ -179,3 +180,36 @@ def test_link_that_comes_back_does_not_restart_the_search(
     printed = capfd.readouterr().out
     assert "NOT FINISHED" in printed and "Landed. Motors are off." in printed
     assert ("The link is back" in printed) == (silent_s > 3)
+
+
+@pytest.mark.parametrize(
+    ("instance", "failure"), [(24, demo.KilledInSearch()), (25, demo.KilledInTakeoff())]
+)
+def test_killed_flight_program_brings_the_drone_home(
+    watcher, tmp_path, capfd, instance, failure
+):
+    need_simulator()
+    fly_and_fail(failure, watcher, tmp_path, instance)
+    log = watcher.log.snapshot()
+    times = {e["text"]: e["t"] for e in log["events"]}
+    killed = times[failure.announcement]
+    assert 3 < times["Lost link"] - killed < 7
+    at_kill = min(log["samples"], key=lambda s: abs(s["t"] - killed))
+    in_takeoff = isinstance(failure, demo.KilledInTakeoff)
+    assert (at_kill["height"] < 6) == in_takeoff
+    assert ("Searching along line 2" in times) != in_takeoff
+    # It went up to the return height at most, then down to the ground.
+    assert max(s["height"] for s in log["samples"]) < 9
+    assert log["samples"][-1]["height"] < 0.5
+    # The killed program had no chance to say anything about it.
+    printed = capfd.readouterr().out
+    assert "Returning" not in printed and "Landed." not in printed
+
+
+def test_viewer_says_landing_only_when_the_drone_goes_down(watcher):
+    t = Telemetry(armed=True, mode="RTL", latitude=-35.363261, longitude=149.165230)
+    for height in (2.0, 5.0, 8.0):
+        watcher.update(replace(t, height_m=height))
+    assert "Landing" not in events(watcher)
+    watcher.update(replace(t, height_m=7.0))
+    assert events(watcher)[-1] == "Landing"

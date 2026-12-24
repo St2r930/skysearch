@@ -9,6 +9,7 @@ const colour = (name) => css.getPropertyValue(`--${name}`).trim();
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const ASK_EVERY_MS = 200;
+const ASK_AFTER_LANDING_MS = 1000; // a demo may start another flight
 const LOST_AFTER_MS = 3000;
 const SHOW_DELAY_S = 0.6; // a little behind real time, so movement is smooth
 
@@ -46,12 +47,13 @@ async function askForData() {
     if (finished) {
       $("player").hidden = !samples.some((s) => s.armed);
       if (first) startReplay(); // opened after the flight: play it at once
-      return; // nothing more will come
+      setTimeout(askForData, ASK_AFTER_LANDING_MS);
+      return;
     }
   } catch {
     // The program may be gone. The badge says so after a few seconds.
   }
-  setTimeout(askForData, ASK_EVERY_MS);
+  setTimeout(askForData, finished ? ASK_AFTER_LANDING_MS : ASK_EVERY_MS);
 }
 
 // --- Time: live or replay ---

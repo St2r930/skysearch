@@ -14,7 +14,7 @@ from skysearch import demo, watch
 from skysearch.drone import Drone, PilotTookOver, Telemetry, mavlink
 from skysearch.flight import Flight
 from skysearch.flightlog import FlightLog
-from skysearch.planner import make_plan, to_metres
+from skysearch.planner import make_plan
 from skysearch.settings import load_settings
 
 SMALL_FIELD = Path(__file__).parent.parent / "config/small_field.toml"

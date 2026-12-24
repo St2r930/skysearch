@@ -144,6 +144,12 @@ class Listener:
             self._link = mavutil.mavlink_connection(
                 address, source_system=self.system_id, autoreconnect=False, retries=1
             )
+        except ConnectionRefusedError as error:
+            raise DroneError(
+                f"Cannot connect to {address}: no simulator is running there. "
+                "Start it first, in another terminal: "
+                "./scripts/start_sim.sh"
+            ) from error
         except OSError as error:
             raise DroneError(f"Cannot connect to {address}: {error}") from error
         self._link.handle_eof = self._link.handle_disconnect = self._on_closed

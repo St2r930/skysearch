@@ -1178,7 +1178,8 @@ def _start_simulator(folder, instance, speedup, start=None):
         if process.poll() is not None or time.monotonic() > deadline:
             process.kill()
             process.wait()
-            raise DroneError(f"The simulator did not start, see {output}")
+            said = output.read_text(errors="replace").strip()[-500:]
+            raise DroneError(f"The simulator did not start. It said:\n{said}")
         time.sleep(0.1)
     return process
 

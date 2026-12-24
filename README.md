@@ -1,5 +1,7 @@
 # SkySearch
 
+[![Tests](https://github.com/St2r930/skysearch/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/St2r930/skysearch/actions/workflows/tests.yml)
+
 A project to build a search drone that surveys an area and looks for people
 with its camera.
 

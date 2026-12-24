@@ -91,4 +91,9 @@ after the landing. Closing the terminal or a normal `kill` does the same.
   computer. It is only a simulated drone, but prefer a network you trust.
 - ArduPilot's lost-link failsafe (`FS_GCS_ENABLE`) is off by default.
   `skysearch fly` turns it on before every flight.
-- `uv run pytest` runs all tests. Some of them fly in the simulator.
+- `uv run pytest` runs all tests. Some of them fly in the simulator. Without it
+  they are skipped.
+- GitHub runs the other tests after every upload. It has no simulator, so a green
+  badge does not cover the flights.
+- To keep ArduPilot in another folder, set `SITL_DIR` to the folder that contains
+  `ardupilot`.

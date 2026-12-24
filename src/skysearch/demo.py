@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from skysearch import watch
 from skysearch.drone import DRONE_NOTICES_AFTER_S, OWN_CHOICES, Drone, DroneError, mavlink
 from skysearch.planner import gap_to_edge, to_metres, to_position
+from skysearch.progress import STUCK_AFTER_S
 
 START_SIMULATOR = Path("scripts/start_sim.sh")
 RADIO_PORT = 5501  # where the simulator listens for a pilot's radio
@@ -60,9 +61,12 @@ class SimulatorControl(Drone):
             mavlink.MAV_CMD_BATTERY_RESET, 1, limit_percent + JUST_ABOVE_PERCENT
         )
 
-    def set_wind(self, speed_m_s):
-        """The same wind at every height, blowing from south to north."""
-        self.set_parameter("SIM_WIND_T", 1)  # 1: not weaker near the ground
+    def set_wind(self, speed_m_s, at_height_m=None):
+        """From south to north. The same at every height, or, with `at_height_m`,
+        this speed there and weaker below."""
+        self.set_parameter("SIM_WIND_T", 1 if at_height_m is None else 0)
+        if at_height_m is not None:
+            self.set_parameter("SIM_WIND_T_ALT", at_height_m)
         self.set_parameter("SIM_WIND_DIR", 180)
         self.set_parameter("SIM_WIND_SPD", speed_m_s)
 
@@ -158,6 +162,7 @@ class LostLink:
     expected_modes = ["RTL"]  # what the drone does after the problem, in order
     needs_control = False  # of the simulated battery, GPS or wind
     wind_m_s = 0
+    weaker_near_ground = False
     speedup = 1
     never_flies = False
     has_radio = False  # a simulated pilot
@@ -453,6 +458,52 @@ class FenceAfterKill(FencePushed):
         return KilledInSearch.extra_checks(self, flight_exit_code)
 
 
+class PointNotReached(LostLink):
+    """The drone hangs in the air and does not come closer to its next point."""
+
+    name = "stuck_point"
+    title = "Stuck on the way to a point"
+    moment = "the middle of line 2"
+    problem = watch.POINT_NOT_REACHED
+    announcement = "TEST: something holds the drone in place"
+    needs_control = True
+    speedup = 3
+    held_at = noticed_after_s = None
+
+    def is_time(self, watcher):
+        return watcher.point == 3 and _position(watcher)[0] < 15
+
+    def cause(self, test):
+        path = test.watcher.log.path
+        started = path[-1].clock_s
+
+        def held():
+            test.control.push(0, 0, 0)
+            return test.watcher.mode != "GUIDED"
+
+        _wait(held, 60, None, "the flight home")
+        self.noticed_after_s = test.watcher.log.path[-1].clock_s - started
+
+    def after_landing(self, flight):
+        pass
+
+    def extra_checks(self, flight_exit_code):
+        return [(
+            f"It stopped waiting after {self.noticed_after_s:.0f} seconds",
+            STUCK_AFTER_S - 1 < self.noticed_after_s < STUCK_AFTER_S + 5,
+        )]
+
+
+class TakeoffNotReached(PointNotReached):
+    name = "stuck_takeoff"
+    title = "Stuck during takeoff"
+    moment = "the takeoff"
+    problem = watch.HEIGHT_NOT_REACHED
+
+    def is_time(self, watcher):
+        return watcher.flying and watcher.log.path[-1].height_m > 1.5  # it still rises
+
+
 class NormalInWind(LostLink):
     name = "fence_normal"
     title = "A normal flight in wind"
@@ -472,6 +523,16 @@ class NormalInWind(LostLink):
 
     def after_landing(self, flight):
         pass
+
+
+class NormalInStrongWind(NormalInWind):
+    """10 m/s at the flying height, weaker near the ground, as in nature."""
+
+    name = "stuck_normal"
+    title = "A normal flight in strong wind"
+    announcement = "TEST: nothing is broken, the drone must not count as stuck"
+    wind_m_s = 10
+    weaker_near_ground = True
 
 
 class StartOutside(NormalInWind):
@@ -723,6 +784,7 @@ FAILURES = {
     "fence": [FencePushed, FenceTooHigh, FenceAfterKill, NormalInWind, StartOutside],
     "pilot": [PilotInSearch, PilotInTakeoff, PilotOnWayHome, PilotThenLowBattery,
               PilotThenGpsLost, PilotSwitchesBack, LowBatteryNoPilot],
+    "stuck": [PointNotReached, TakeoffNotReached, NormalInStrongWind],
     "pilot-gps": [PilotGpsJumps, PilotKeepsTheFence, PilotIsLate],
 }
 
@@ -754,7 +816,8 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1,
         if failure.needs_control:
             control = SimulatorControl(f"tcp:127.0.0.1:{port + 3}")
             if failure.wind_m_s:
-                control.set_wind(failure.wind_m_s)
+                height = watcher.settings.height_m if failure.weaker_near_ground else None
+                control.set_wind(failure.wind_m_s, height)
         if failure.has_radio:
             radio = Radio(RADIO_PORT + 10 * instance, control)
         if failure.never_flies:
@@ -811,7 +874,7 @@ def check(failure, watcher, flight_exit_code=None):
             (f"It landed near the start ({home:.2f} m away)", home < LANDED_WITHIN_M),
         ]
     results = failure.extra_checks(flight_exit_code) + [
-        ("The drone noticed the problem", watcher.problem == failure.problem),
+        ("The problem was noticed", watcher.problem == failure.problem),
     ]
     if isinstance(failure, FencePushed):
         side, top = past_fence(watcher)

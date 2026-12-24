@@ -10,12 +10,15 @@ import time
 
 from skysearch.drone import FENCE_TOP, GPS_JUMPED, GPS_LOST, DroneError, Listener
 from skysearch.planner import to_metres
+from skysearch.progress import HEIGHT_WITHIN_M, STUCK_AFTER_S, Progress
 
 SAME_POINT_M = 0.5
 LANDING_WITHIN_M = 3.0
 LOST_LINK = "Lost link"
 LOW_BATTERY = "Low battery"
 PILOT = "Pilot has control"
+POINT_NOT_REACHED = "Point not reached"
+HEIGHT_NOT_REACHED = "Takeoff height not reached"
 CROSSED, TOO_HIGH = "Fence crossed", "Too high"
 EMPTY_BATTERY = "Battery almost empty"
 GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
@@ -39,6 +42,7 @@ class Watcher:
         self.searched_after_problem = False
         self.landing_from = None  # where "land on the spot" began, in metres
         self.gps_came_back = False
+        self._progress = Progress()
         self.pilot = False  # has control now
         self.pilot_warning = None  # the latest one
         self.modes_after_pilot = []  # every mode since the takeover
@@ -91,6 +95,7 @@ class Watcher:
             self._say_mode()
         if telemetry.mode == "GUIDED":
             self._find_point(telemetry)
+            self._find_stuck(telemetry)
         elif telemetry.mode == "RTL" and not self._landing:
             self._find_landing(telemetry)
 
@@ -162,6 +167,34 @@ class Watcher:
         line = number // 2 + 1
         what = "Searching along" if number % 2 else "Flying to"
         self.log.event(f"{what} line {line}", line)
+
+    def _find_stuck(self, telemetry):
+        """The drone does not know that it is stuck, so look at its position.
+
+        A moment earlier than the flight program, to know why it flies home.
+        """
+        if self._problems or self.modes_after_pilot:
+            return
+        if None in (telemetry.latitude, telemetry.height_m, telemetry.clock_s):
+            return
+        up_or_down = abs(self.settings.height_m - telemetry.height_m)
+        words = POINT_NOT_REACHED
+        if self.point is None:
+            distance = up_or_down
+            if distance > HEIGHT_WITHIN_M:
+                words = HEIGHT_NOT_REACHED
+        else:
+            position = to_metres(
+                (telemetry.latitude, telemetry.longitude), self.settings.takeoff
+            )
+            distance = math.dist(position, self.plan.route[self.point]) + up_or_down
+        # Also at a point it has reached: a healthy drone flies on at once. If it
+        # stays, the message with the next point was lost.
+        stuck = self._progress.is_stuck(
+            self.point, distance, telemetry.clock_s, STUCK_AFTER_S - 1
+        )
+        if stuck:
+            self._add_problem(words)
 
     def _find_landing(self, telemetry):
         if telemetry.latitude is None:

@@ -180,6 +180,29 @@ drone lands, but braking can carry it across. Then the drone's fence changes the
 landing to flying home. Our program corrects this in less than a second and
 switches the fence off. Without our program, nobody corrects it.
 
+**Point not reached:** if the drone comes no closer to its next point for 10
+seconds, it is stuck. The program stops waiting, ends the search and flies home.
+The same counts for the takeoff height. One lost radio message is enough for
+this: then the drone never hears about its next point. This command flies three
+times: stuck on a line, stuck during takeoff, and a normal flight in 10 m/s wind,
+which must not count as stuck:
+
+```sh
+uv run skysearch demo stuck
+```
+
+Why 10 seconds: I measured three healthy flights in the simulator, one of them in
+10 m/s wind. The longest time without coming closer was 3.75 seconds during the
+takeoff and 1.75 seconds after it.
+
+> **Too much wind is not solved yet.** From 12 m/s the simulated drone could not
+> hold its place. It was blown over the fence and could not fly home either. In
+> 12 m/s wind it ended more than 600 m away with an almost empty battery. So do
+> not start in strong wind.
+>
+> If the wind is 7 m/s or more even at the ground, the drone lands but may not
+> switch its motors off by itself, because it leans into the wind.
+
 **Pilot takeover:** a person with a radio always wins. When the pilot changes the
 flight mode, our program stops sending flying commands at once and never starts
 again in this flight, also if the pilot switches back to the program's mode. It

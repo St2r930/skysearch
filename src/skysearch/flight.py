@@ -22,8 +22,8 @@ from skysearch.drone import (
 )
 from skysearch.flightlog import FlightLog
 from skysearch.planner import is_inside, to_metres, to_position
+from skysearch.progress import ARRIVED_WITHIN_M, HEIGHT_WITHIN_M, Progress
 
-ARRIVED_WITHIN_M = 1.0
 TAKEOFF_WITHIN_M = 3.0  # the drone must start this close to the planned point
 RETURN_TRIES = 3
 ON_GROUND_M = 0.5
@@ -34,6 +34,8 @@ COMING_DOWN = ("RTL", "LAND")
 GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
 BATTERY_WORDS = {BATTERY_CRITICAL: "Battery almost empty", BATTERY_LOW: "Low battery"}
 
+POINT_NOT_REACHED = "Point not reached"
+HEIGHT_NOT_REACHED = "Takeoff height not reached"
 PILOT_WORDS = "Pilot has control"
 FENCE_WORDS = {FENCE_SIDE: "Fence crossed", FENCE_TOP: "Too high"}
 
@@ -149,8 +151,9 @@ class Flight:
         self.log.event("Taking off")
         self.drone.take_off(height)
         self._wait(
-            lambda: self.drone.telemetry.height_m >= height - 0.5,
-            30 + height * 2, "the takeoff height",
+            lambda: self.drone.telemetry.height_m >= height - HEIGHT_WITHIN_M,
+            30 + height * 2, HEIGHT_NOT_REACHED,
+            lambda: height - self.drone.telemetry.height_m,
         )
 
     def _fly_lines(self):
@@ -169,14 +172,17 @@ class Flight:
         distance = math.dist(self._position(), target)
         self.drone.go_to(*self.plan.waypoints[index], height)
 
+        def sideways():
+            return math.dist(self._position(), target)
+
+        def up_or_down():
+            return abs(self.drone.telemetry.height_m - height)
+
         def arrived():
-            return (
-                math.dist(self._position(), target) <= ARRIVED_WITHIN_M
-                and abs(self.drone.telemetry.height_m - height) <= ARRIVED_WITHIN_M
-            )
+            return sideways() <= ARRIVED_WITHIN_M and up_or_down() <= ARRIVED_WITHIN_M
 
         limit = 30 + 3 * distance / self.settings.speed_m_s
-        self._wait(arrived, limit, f"point {index + 1} of the route")
+        self._wait(arrived, limit, POINT_NOT_REACHED, lambda: sideways() + up_or_down())
 
     def _come_home(self):
         """Return, land, and wait until the motors are off.
@@ -363,8 +369,14 @@ class Flight:
         self._land_reason = self._land_reason or reason_to_land(self.drone.telemetry)
         return self._land_reason
 
-    def _wait(self, condition, timeout_s, description):
+    def _wait(self, condition, timeout_s, problem, distance=None):
+        """Wait until `condition` is true.
+
+        If the drone stops getting closer (`distance` in metres), or needs too
+        long, the search ends with `problem` as the reason.
+        """
         deadline = time.monotonic() + timeout_s
+        progress = Progress()
         while not condition():
             self._check_pilot()
             self._check_stop()
@@ -382,8 +394,11 @@ class Flight:
                     or BATTERY_WORDS.get(state.battery_state)
                     or "The drone stopped the search by itself"
                 )
-            if time.monotonic() > deadline:
-                raise DroneError(f"Did not reach {description} in time")
+            stuck = distance is not None and progress.is_stuck(
+                problem, distance(), state.clock_s
+            )
+            if stuck or time.monotonic() > deadline:
+                raise DroneError(problem)
             time.sleep(0.05)
         self._check_pilot()
         self._check_stop()

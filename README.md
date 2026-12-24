@@ -147,7 +147,40 @@ finished the search 3 m to the side. And if the position jumps while the link is
 lost, nobody tells the drone to land. It flies home by the wrong position: after
 a jump of 30 m it landed 30 m from the takeoff point.
 
-**Not handled yet:** a fence and pilot takeover.
+**The fence:** an invisible wall around the field, with a ceiling. The program
+sends it to the drone before takeoff and the drone guards it itself, so it also
+works without our program. If the drone crosses the fence, it flies home and
+lands. It refuses a target outside the fence, and it refuses to start there. The
+map shows the fence as a red dashed line. This command flies all cases, and also
+a normal flight in wind, which must not start the fence:
+
+```sh
+uv run skysearch demo fence
+```
+
+A moving drone cannot stop at once, so it goes a little past the fence. Measured
+in the simulator, with and without 5 m/s wind:
+
+| Speed | Past the fence | Distance from the field to the fence |
+| --- | --- | --- |
+| 2.5 m/s (small field) | 2.7 m | 3 m |
+| 5 m/s (large field) | 6.5 m | 7 m |
+| 2.5 m/s upwards | 2.2 m | 3 m above the flying height |
+
+The distance is one turning distance, rounded up. So keep twice that distance
+free around the field. A faster drone needs more. The distances are in the
+`[fence]` part of the settings file.
+
+> **The fence needs GPS.** If GPS is lost or wrong, the drone does not know where
+> it is, so the fence can't hold it. Then the drone lands, and wind can carry it
+> past the fence.
+
+One limit remains. If the battery is almost empty just before the fence, the
+drone lands, but braking can carry it across. Then the drone's fence changes the
+landing to flying home. Our program corrects this in less than a second and
+switches the fence off. Without our program, nobody corrects it.
+
+**Not handled yet:** pilot takeover.
 
 ## Route planner
 

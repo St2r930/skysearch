@@ -8,13 +8,14 @@ Everything on the page comes from the drone itself.
 import math
 import time
 
-from skysearch.drone import GPS_JUMPED, GPS_LOST, DroneError, Listener
+from skysearch.drone import FENCE_TOP, GPS_JUMPED, GPS_LOST, DroneError, Listener
 from skysearch.planner import to_metres
 
 SAME_POINT_M = 0.5
 LANDING_WITHIN_M = 3.0
 LOST_LINK = "Lost link"
 LOW_BATTERY = "Low battery"
+CROSSED, TOO_HIGH = "Fence crossed", "Too high"
 EMPTY_BATTERY = "Battery almost empty"
 GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
 # These end in a landing. Flying home is never the drone's answer to them.
@@ -67,6 +68,8 @@ class Watcher:
                 self.gps_came_back = True
                 self.log.event("GPS is back, the drone keeps landing"
                                if self.mode == "LAND" else "GPS is back")
+        if telemetry.fence_crossed:
+            self._add_problem(TOO_HIGH if telemetry.fence_crossed == FENCE_TOP else CROSSED)
         if text:
             self._read_text(text)
         if telemetry.mode != self.mode:

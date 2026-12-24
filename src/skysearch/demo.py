@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 from skysearch import watch
 from skysearch.drone import DRONE_NOTICES_AFTER_S, Drone, DroneError, mavlink
-from skysearch.planner import to_metres
+from skysearch.planner import gap_to_edge, to_metres, to_position
 
 START_SIMULATOR = Path("scripts/start_sim.sh")
 INSTANCE = 20  # its own ports, away from a simulator that you started
@@ -27,6 +27,8 @@ FAR_FROM_HOME_M = 4.0
 METRES_PER_DEGREE = 111_319  # of latitude
 GPS_JUMP_M = 30
 JUMP_CHASE_M = 10  # stopping takes about 6 m; more would mean chasing the jump
+OUTSIDE_START_M = 10  # from the fence
+KILL_BEFORE_FENCE_M = 4
 JUST_ABOVE_PERCENT = 0.2  # the flight uses this up in about a second
 
 
@@ -60,6 +62,24 @@ class SimulatorControl(Drone):
     def set_gps(self, on):
         self.set_parameter("SIM_GPS1_ENABLE", int(on))
 
+    def push(self, east, north, up):
+        """Fly with this speed (m/s). Must be repeated, or the drone stops."""
+        only_speed = (
+            mavlink.POSITION_TARGET_TYPEMASK_X_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_Y_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_Z_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_AX_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_AY_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_AZ_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE
+            | mavlink.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE
+        )
+        self._send(
+            self._link.mav.set_position_target_local_ned_send,
+            0, *self._target, mavlink.MAV_FRAME_LOCAL_NED, only_speed,
+            0, 0, 0, north, east, -up, 0, 0, 0, 0, 0,
+        )
+
     def move_gps(self, metres_north):
         self.set_parameter("SIM_GPS1_GLTCH_X", metres_north / METRES_PER_DEGREE)
 
@@ -75,6 +95,8 @@ class LostLink:
     needs_control = False  # of the simulated battery, GPS or wind
     wind_m_s = 0
     speedup = 1
+    never_flies = False
+    start = None  # where the drone stands, in metres; None: the takeoff point
     announcement = (
         f"TEST: link cut. The drone should notice in {DRONE_NOTICES_AFTER_S} seconds"
     )
@@ -276,12 +298,146 @@ class GpsAndLinkLost(GpsLost):
         LostLink.after_landing(self, flight)
 
 
+class FencePushed(LostLink):
+    """Something sends the drone out of the field.
+
+    The drone has two more protections before the fence: it refuses a target
+    outside, and it brakes before the fence. The test first checks the refusal
+    and then switches the braking off, or the drone would never cross.
+    """
+
+    name = "fence_side"
+    title = "Sent out past the side of the fence"
+    moment = "the end of line 1"
+    problem = watch.CROSSED
+    announcement = "TEST: something sends the drone out of the field"
+    needs_control = True
+    speedup = 3
+    refused = None  # did the drone refuse a target outside?
+
+    def is_time(self, watcher):
+        return watcher.point == 1 and _distance_home(watcher) > 10
+
+    def cause(self, test):
+        self.refused = self._try_target_outside(test)
+        test.control.set_parameter("AVOID_ENABLE", 0)
+        self.push_out(test)
+
+    def _try_target_outside(self, test):
+        settings = test.watcher.settings
+        before = test.control.telemetry
+        _, y = _position(test.watcher)
+        outside = (max(x for x, _ in test.watcher.plan.fence) + 20, y)
+        test.control.go_to(*to_position(outside, settings.takeoff), settings.height_m)
+        _wait(lambda: test.control.telemetry.clock_s > before.clock_s + 1, 30, None,
+              "an answer")
+        after = test.control.telemetry
+        return before.target is not None and after.target == before.target
+
+    def push_out(self, test):
+        speed = test.watcher.settings.speed_m_s
+        self.push(test, (speed, 0, 0), lambda: test.watcher.mode != "GUIDED")
+
+    def push(self, test, speeds, until):
+        def pushed():
+            test.control.push(*speeds)
+            return until()
+        _wait(pushed, 60, None, "the fence")
+
+    def after_landing(self, flight):
+        pass
+
+
+class FenceTooHigh(FencePushed):
+    name = "fence_top"
+    title = "Sent too high"
+    problem = watch.TOO_HIGH
+    announcement = "TEST: something sends the drone up"
+
+    def _try_target_outside(self, test):
+        settings = test.watcher.settings
+        before = test.control.telemetry
+        test.control.go_to(before.latitude, before.longitude, settings.height_m + 50)
+        _wait(lambda: test.control.telemetry.clock_s > before.clock_s + 1, 30, None,
+              "an answer")
+        return test.control.telemetry.target == before.target
+
+    def push_out(self, test):
+        self.push(test, (0, 0, 2.5), lambda: test.watcher.mode != "GUIDED")
+
+
+class FenceAfterKill(FencePushed):
+    """The drone crosses the fence before it notices the lost link, so only
+    the fence can turn it back."""
+
+    name = "fence_kill"
+    title = "Crossing the fence after the flight program was killed"
+    problem = f"{watch.CROSSED} + {watch.LOST_LINK}"
+    announcement = "TEST: something sends the drone out, then our program is killed"
+
+    def push_out(self, test):
+        watcher = test.watcher
+        speed = (watcher.settings.speed_m_s, 0, 0)
+        self.push(test, speed, lambda: gap_to_edge(
+            _position(watcher), watcher.plan.fence) < KILL_BEFORE_FENCE_M)
+        test.flight.kill()
+        watcher.log.event("TEST: flight program killed now")
+        super().push_out(test)
+
+    def extra_checks(self, flight_exit_code):
+        return KilledInSearch.extra_checks(self, flight_exit_code)
+
+
+class NormalInWind(LostLink):
+    name = "fence_normal"
+    title = "A normal flight in wind"
+    moment = "line 1"
+    problem = None
+    expected_modes = ()
+    announcement = "TEST: nothing is broken, the fence must stay quiet"
+    needs_control = True
+    wind_m_s = 5
+    speedup = 3
+
+    def is_time(self, watcher):
+        return watcher.point == 1
+
+    def cause(self, test):
+        pass
+
+    def after_landing(self, flight):
+        pass
+
+
+class StartOutside(NormalInWind):
+    """The program refuses. Then the test asks the drone itself to start."""
+
+    name = "fence_outside"
+    title = "Takeoff from outside the fence"
+    announcement = "TEST: the drone stands outside the fence"
+    wind_m_s = 0
+    never_flies = True
+    refusal = None  # what the drone answered
+
+    def place(self, plan):
+        x, y = min(plan.fence)
+        self.start = (x - OUTSIDE_START_M, y)
+
+    def cause(self, test):
+        test.control.set_mode("GUIDED")
+        try:
+            test.control.arm()
+        except DroneError as error:
+            self.refusal = str(error)
+
+
 # One command can fly more than once.
 FAILURES = {
     "link": [LostLink],
     "kill": [KilledInSearch, KilledInTakeoff],
     "battery": [LowBattery, LowThenCritical, CriticalAndLostLink],
     "gps": [GpsLost, GpsJumped, GpsLostOnWayHome, GpsComesBack, GpsAndLinkLost],
+    "fence": [FencePushed, FenceTooHigh, FenceAfterKill, NormalInWind, StartOutside],
 }
 
 
@@ -294,7 +450,10 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
     port = 5760 + 10 * instance
     simulator = flight = listener = control = None
     try:
-        simulator = _start_simulator(folder, instance, speedup)
+        if failure.never_flies:
+            failure.place(watcher.plan)
+        start = failure.start and to_position(failure.start, watcher.settings.takeoff)
+        simulator = _start_simulator(folder, instance, speedup, start)
         flight = subprocess.Popen([
             sys.executable, "-c",
             "from skysearch.cli import main; raise SystemExit(main())",
@@ -308,6 +467,14 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
             control = SimulatorControl(f"tcp:127.0.0.1:{port + 3}")
             if failure.wind_m_s:
                 control.set_wind(failure.wind_m_s)
+        if failure.never_flies:
+            watcher.log.event(failure.announcement)
+            code = flight.wait(timeout=120)
+            failure.cause(SimpleNamespace(watcher=watcher, control=control))
+            if not watcher.flying:
+                watcher.log.event("The drone refused to start")
+                watcher.log.finish()
+            return code
         _wait(lambda: failure.is_time(watcher), 300, flight, failure.moment)
         print(f"\n>>> {failure.announcement}.\n", flush=True)
         watcher.log.event(failure.announcement)
@@ -331,10 +498,34 @@ def run(failure, watcher, flight_options, folder, instance=INSTANCE, speedup=1):
 
 def check(failure, watcher, flight_exit_code=None):
     """What did the drone really do? Returns a list of (question, yes or no)."""
+    if failure.never_flies:
+        return [
+            ("Our program refused to start", flight_exit_code == 1),
+            (f"The drone itself refused: {failure.refusal}",
+             "fence" in (failure.refusal or "").lower()),
+            ("The motors never started", not watcher.flying),
+        ]
     home = _distance_home(watcher)
+    if isinstance(failure, NormalInWind):
+        closest = -past_fence(watcher)[0]
+        return [
+            (f"The fence stayed quiet (never closer than {closest:.1f} m)",
+             watcher.problem is None),
+            ("The whole search was flown", flight_exit_code == 0),
+            (f"It landed near the start ({home:.2f} m away)", home < LANDED_WITHIN_M),
+        ]
     results = failure.extra_checks(flight_exit_code) + [
         ("The drone noticed the problem", watcher.problem == failure.problem),
     ]
+    if isinstance(failure, FencePushed):
+        side, top = past_fence(watcher)
+        past = top if isinstance(failure, FenceTooHigh) else side
+        room = (watcher.settings.above_m if isinstance(failure, FenceTooHigh)
+                else watcher.settings.distance_m)
+        results += [
+            ("It refused a target outside the fence", failure.refused is True),
+            (f"It turned back {past:.1f} m past the fence", 0 < past < room),
+        ]
     right_modes = watcher.modes_after_problem == failure.expected_modes
     if isinstance(failure, GpsLost):
         results += _check_gps(failure, watcher, right_modes)
@@ -377,6 +568,17 @@ def _check_gps(failure, watcher, right_modes):
     return results
 
 
+def past_fence(watcher):
+    """The furthest it got past the wall (true position) and the ceiling.
+
+    In metres. Negative: it stayed that far inside.
+    """
+    plan, takeoff = watcher.plan, watcher.settings.takeoff
+    path = [t for t in watcher.log.path if t.true_position]
+    side = max(-gap_to_edge(to_metres(t.true_position, takeoff), plan.fence) for t in path)
+    return side, max(t.height_m for t in path) - plan.ceiling_m
+
+
 def drift(failure, watcher):
     """True distance in metres from where GPS failed to where the drone landed."""
     path = watcher.log.path
@@ -396,15 +598,18 @@ def _distance_home(watcher):
     return math.hypot(*_position(watcher))
 
 
-def _start_simulator(folder, instance, speedup):
+def _start_simulator(folder, instance, speedup, start=None):
     if not START_SIMULATOR.exists():
         raise DroneError("Run this command inside the project folder")
     folder.mkdir(parents=True, exist_ok=True)
     output = folder / "simulator.txt"
+    environment = {**os.environ, "RUN_DIR": str(folder)}
+    if start:
+        environment["HOME_POSITION"] = f"{start[0]:.7f},{start[1]:.7f},584,353"
     with open(output, "w") as file:
         process = subprocess.Popen(
             [START_SIMULATOR, "--instance", str(instance), "--speedup", str(speedup)],
-            env={**os.environ, "RUN_DIR": str(folder)}, stdout=file, stderr=file,
+            env=environment, stdout=file, stderr=file,
         )
     deadline = time.monotonic() + 15
     while "Waiting for connection" not in output.read_text(errors="replace"):

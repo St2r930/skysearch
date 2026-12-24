@@ -14,7 +14,7 @@ from skysearch import flight as flight_module
 from skysearch.drone import Drone, DroneError, Listener, Telemetry, mavlink
 from skysearch.flight import Flight
 from skysearch.flightlog import FlightLog
-from skysearch.planner import make_plan
+from skysearch.planner import gap_to_edge, make_plan, to_position
 from skysearch.settings import load_settings
 
 SMALL_FIELD = Path(__file__).parent.parent / "config/small_field.toml"
@@ -99,6 +99,9 @@ class SilentDrone:
         assert not self.link_lost
         self.commands.append(name)
         self.telemetry = replace(self.telemetry, armed=False)
+
+    def remove_fence(self):
+        self.commands.append("fence off")
 
     def lands_soon(self):
         def land():
@@ -401,16 +404,129 @@ def test_gps_problem_in_the_simulator(watcher, tmp_path, capfd, instance, make):
         assert "flying home" not in " ".join(said[said.index(failure.problem):])
 
 
-class Windy(NothingWrong):
-    needs_control = True
+@pytest.mark.parametrize(("instance", "field"), [(77, "small_field"), (78, "large_area")])
+def test_wind_alone_does_not_start_any_protection(tmp_path, capfd, instance, field):
+    need_simulator()
+    path = SMALL_FIELD.with_name(f"{field}.toml")
+    settings = load_settings(path)
+    plan = make_plan(settings)
+    watcher = watch.Watcher(plan, settings, FlightLog(plan, settings))
+    failure = demo.NormalInWind()
+    options = ["--settings", str(path), "--recording", str(tmp_path / "f.json"),
+               "--picture", str(tmp_path / "f.svg")]
+    code = demo.run(failure, watcher, options, tmp_path / "sim", instance=instance, speedup=8)
+    results = demo.check(failure, watcher, code)
+    assert all(good for _, good in results), (results, capfd.readouterr().out)
+    assert all(s["trusted"] for s in watcher.log.snapshot()["samples"])
+
+
+# --- The fence ---
+
+
+def test_landing_with_a_wrong_position_switches_the_fence_off(watcher):
+    """Crossing it would change the landing to flying home."""
+    drone = SilentDrone("LAND", silent_s=0)
+    drone.telemetry = replace(drone.telemetry, position_problem="jumped")
+    drone.lands_soon()
+    Flight(drone, watcher.plan, watcher.settings)._come_home()
+    assert drone.commands == ["fence off"]
+
+
+@pytest.mark.parametrize(("crossed", "words"), [("side", "Fence crossed"), ("top", "Too high")])
+def test_crossing_the_fence_ends_the_search(watcher, crossed, words):
+    drone = SilentDrone("GUIDED", silent_s=0)
+    drone.telemetry = replace(drone.telemetry, fence_crossed=crossed)
+    with pytest.raises(DroneError, match=words):
+        Flight(drone, watcher.plan, watcher.settings)._wait(lambda: False, 5, "a point")
+
+
+class FenceThenCritical(demo.FencePushed):
+    """Two problems: with an almost empty battery it must not fly on."""
+
+    def push_out(self, test):
+        super().push_out(test)
+        test.control.almost_reach(test.watcher.settings.critical_percent)
+
+
+class GpsBackOutsideTheFence(demo.GpsLost):
+    """Wind carries it past the fence. Then GPS is good again, so the drone
+    sees a real crossing. It must still not leave the landing."""
+
     wind_m_s = 5
 
+    def break_it(self, test):
+        test.control.set_parameter("SIM_WIND_DIR", 0)  # to the near side
+        super().break_it(test)
+        demo._wait(lambda: demo.past_fence(test.watcher)[0] > 1, 60, None, "the drift")
+        test.control.set_gps(True)
 
-def test_wind_alone_does_not_start_the_gps_protection(watcher, tmp_path, capfd):
+
+def test_gps_that_comes_back_outside_the_fence_does_not_stop_the_landing(
+    watcher, tmp_path, capfd
+):
+    need_simulator()
+    fly_and_fail(GpsBackOutsideTheFence(), watcher, tmp_path, 117)
+    assert watcher.gps_came_back
+
+
+@pytest.mark.parametrize(("instance", "make"), [
+    (111, demo.FencePushed), (112, demo.FenceTooHigh), (113, demo.FenceAfterKill),
+    (114, demo.StartOutside),
+])
+def test_fence_in_the_simulator(watcher, tmp_path, capfd, instance, make):
+    need_simulator()
+    fly_and_fail(make(), watcher, tmp_path, instance)
+    times = {e["text"]: e["t"] for e in watcher.log.snapshot()["events"]}
+    if make is demo.FenceAfterKill:
+        killed = times["TEST: flight program killed now"]
+        # Only the fence can have turned it: the lost link was noticed later.
+        assert killed < times["Fence crossed: flying home"] < times["Lost link"]
+
+
+class CriticalJustBeforeTheFence(demo.FencePushed):
+    """The drone lands, but braking still carries it over the fence. Flying
+    home from there with an almost empty battery would be wrong."""
+
+    before_fence_m = 3.5
+
+    def push_out(self, test):
+        watcher = test.watcher
+        speed = (watcher.settings.speed_m_s, 0, 0)
+        self.push(test, speed, lambda: gap_to_edge(
+            demo._position(watcher), watcher.plan.fence) < self.before_fence_m)
+        test.control.almost_reach(watcher.settings.critical_percent)
+        super().push_out(test)
+
+
+def test_fence_does_not_undo_a_landing_with_an_almost_empty_battery(watcher, tmp_path):
     need_simulator()
     options = ["--settings", str(SMALL_FIELD), "--recording", str(tmp_path / "f.json"),
                "--picture", str(tmp_path / "f.svg")]
-    code = demo.run(Windy(), watcher, options, tmp_path / "sim", instance=77, speedup=5)
-    assert code == 0, capfd.readouterr().out
-    assert watcher.problem is None
-    assert all(s["trusted"] for s in watcher.log.snapshot()["samples"])
+    demo.run(CriticalJustBeforeTheFence(), watcher, options, tmp_path / "sim",
+             instance=118, speedup=3)
+    assert set(watcher.problem.split(" + ")) == {"Battery almost empty", "Fence crossed"}
+    assert watcher.modes_after_problem[-1] == "LAND"
+    assert demo._distance_home(watcher) > 20  # it did not fly home
+
+
+def test_almost_empty_battery_outside_the_fence_means_landing(watcher, tmp_path):
+    need_simulator()
+    options = ["--settings", str(SMALL_FIELD), "--recording", str(tmp_path / "f.json"),
+               "--picture", str(tmp_path / "f.svg")]
+    demo.run(FenceThenCritical(), watcher, options, tmp_path / "sim", instance=115, speedup=5)
+    assert watcher.problem == "Fence crossed + Battery almost empty"
+    assert watcher.modes_after_problem == ["RTL", "LAND"]
+    assert demo._distance_home(watcher) > 4
+
+
+def test_drone_keeps_the_new_fence_and_not_the_old_one(start_simulator):
+    plan = make_plan(load_settings(SMALL_FIELD))
+    with Drone(start_simulator(116)) as drone:
+        for fence in (plan.fence, plan.area):
+            corners = [to_position(p, (-35.363261, 149.165230)) for p in fence]
+            drone.set_fence(corners, 11)
+            assert drone._read_fence() == [
+                (round(a * 1e7), round(b * 1e7)) for a, b in corners
+            ]
+        drone.remove_fence()
+        assert drone.get_parameter("FENCE_ENABLE") == 0

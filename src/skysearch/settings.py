@@ -21,6 +21,8 @@ LIMITS = {
     "critical_percent": (1, 90),
     "low_volts": (3, 60),
     "critical_volts": (3, 60),
+    "distance_m": (1, 100),
+    "above_m": (2.5, 50),  # flying home needs 2 m below the ceiling
 }
 
 
@@ -40,6 +42,9 @@ class SurveySettings:
     critical_percent: float
     low_volts: float
     critical_volts: float
+    # The fence, which the drone guards itself.
+    distance_m: float  # from the field to the fence
+    above_m: float  # from the flying height to the ceiling
 
 
 def load_settings(path, height_m=None, keep_inside=None):
@@ -58,6 +63,9 @@ def load_settings(path, height_m=None, keep_inside=None):
     battery = data.pop("battery", {})
     if not isinstance(battery, dict):
         raise SettingsError("battery must be a section: [battery]")
+    fence = data.pop("fence", {})
+    if not isinstance(fence, dict):
+        raise SettingsError("fence must be a section: [fence]")
     if height_m is not None:
         data["height_m"] = height_m
     if keep_inside is not None:
@@ -66,6 +74,7 @@ def load_settings(path, height_m=None, keep_inside=None):
                         "keep_inside", "edge_margin_m"})
     _check_names(camera, {"field_of_view_deg", "field_of_view_along_deg", "overlap"})
     _check_names(battery, {"low_percent", "critical_percent", "low_volts", "critical_volts"})
+    _check_names(fence, {"distance_m", "above_m"})
 
     area = data["area"]
     if not isinstance(area, list) or len(area) < 3:
@@ -74,7 +83,7 @@ def load_settings(path, height_m=None, keep_inside=None):
         raise SettingsError("keep_inside must be true or false")
     numbers = {
         name: _number(name, value)
-        for name, value in {**data, **camera, **battery}.items()
+        for name, value in {**data, **camera, **battery, **fence}.items()
         if name in LIMITS
     }
     for kind in ("percent", "volts"):

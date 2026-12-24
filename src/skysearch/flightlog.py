@@ -58,6 +58,8 @@ class FlightLog:
             "id": self._id,
             "finished": finished,
             "area": plan.area,
+            "fence": plan.fence,
+            "ceiling_m": plan.ceiling_m,
             "route": plan.route,
             "line_count": plan.line_count,
             "height_m": plan.height_m,

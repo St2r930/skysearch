@@ -19,6 +19,7 @@ DESCENT_SPEED = 1.5
 LANDING_SPEED = 0.5  # for the last LANDING_HEIGHT_M metres
 LANDING_HEIGHT_M = 10
 RETURN_PAUSE_S = 5
+FENCE_ROUNDING = 16  # corners of the "circle" around each corner of the field
 PAUSE_PER_WAYPOINT_S = 2  # rough guess: settling down at each point
 
 
@@ -38,6 +39,8 @@ class Plan:
     unseen_percent: float
     unseen_square_m: float  # side of those small squares
     view_along_m: float  # ground length that the camera sees
+    fence: tuple  # corners in metres
+    ceiling_m: float  # the highest allowed height
 
 
 def ground_width(height_m, field_of_view_deg):
@@ -81,7 +84,32 @@ def make_plan(settings):
         unseen_percent=unseen_percent,
         unseen_square_m=square,
         view_along_m=view_along,
+        fence=_make_fence([*area, *route, (0, 0)], settings.distance_m),
+        ceiling_m=settings.height_m + settings.above_m,
     )
+
+
+def _make_fence(points, distance):
+    """A wall around all points, at least `distance` away from each.
+
+    It has no dents, so the straight way home never crosses it.
+    """
+    step = 2 * math.pi / FENCE_ROUNDING
+    radius = distance / math.cos(step / 2)  # so that its flat sides are far enough
+    around = sorted({
+        (x + radius * math.cos((i + 0.5) * step), y + radius * math.sin((i + 0.5) * step))
+        for x, y in points for i in range(FENCE_ROUNDING)
+    })
+
+    def half(points):
+        chain = []
+        for p in points:
+            while len(chain) > 1 and _side(chain[-2], chain[-1], p) <= 1e-6:
+                chain.pop()
+            chain.append(p)
+        return chain[:-1]
+
+    return tuple(half(around) + half(around[::-1]))
 
 
 def _survey_lines(area, angle, max_spacing, inner=None):

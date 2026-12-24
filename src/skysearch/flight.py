@@ -13,12 +13,14 @@ from contextlib import contextmanager
 from skysearch.drone import (
     BATTERY_CRITICAL,
     BATTERY_LOW,
+    FENCE_SIDE,
+    FENCE_TOP,
     GPS_JUMPED,
     GPS_LOST,
     DroneError,
 )
 from skysearch.flightlog import FlightLog
-from skysearch.planner import to_metres
+from skysearch.planner import is_inside, to_metres, to_position
 
 ARRIVED_WITHIN_M = 1.0
 TAKEOFF_WITHIN_M = 3.0  # the drone must start this close to the planned point
@@ -30,6 +32,8 @@ COMING_DOWN = ("RTL", "LAND")
 
 GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
 BATTERY_WORDS = {BATTERY_CRITICAL: "Battery almost empty", BATTERY_LOW: "Low battery"}
+
+FENCE_WORDS = {FENCE_SIDE: "Fence crossed", FENCE_TOP: "Too high"}
 
 
 def reason_to_land(state):
@@ -55,6 +59,7 @@ class Flight:
         self.problem = None  # why the survey ended early, if it did
         self.stopped_by_user = False
         self._land_reason = None  # once set, it stays: GPS may come back
+        self._fence_removed = False
         self._stop = threading.Event()
 
     @property
@@ -113,14 +118,19 @@ class Flight:
         drone.set_lost_link_return()
         drone.set_battery_limits(settings)
         drone.set_position_loss_landing()
+        fence = [to_position(p, settings.takeoff) for p in self.plan.fence]
+        drone.set_fence(fence, self.plan.ceiling_m)
         say("Waiting until the drone is ready ...")
-        drone.get_ready()
-        distance = math.hypot(*self._position())
+        drone.wait_for_position()
+        position = self._position()
+        distance = math.hypot(*position)
         if distance > TAKEOFF_WITHIN_M:
+            where = "inside" if is_inside(position, self.plan.fence) else "outside"
             raise DroneError(
                 f"The drone is {distance:.0f} m from the takeoff point in the "
-                "settings file, so the planned route would not fit"
+                f"settings file, {where} the fence. It does not start"
             )
+        drone.get_ready()
 
     def _take_off(self):
         height = self.settings.height_m
@@ -230,6 +240,14 @@ class Flight:
                 self.drone.set_mode("LAND")
             except DroneError as error:
                 say(f"Landing command failed, trying again: {error}")
+        elif not self._fence_removed:
+            # Braking or wind can carry it over the fence. The drone would
+            # then stop landing and fly home, so the fence has done its work.
+            try:
+                self.drone.remove_fence()
+                self._fence_removed = True
+            except DroneError as error:
+                say(f"Could not switch off the fence, trying again: {error}")
 
     def _wait_for_link(self):
         """We cannot reach the drone. Its own protection brings it home.
@@ -285,11 +303,14 @@ class Flight:
                 raise DroneError("Link lost")
             if self.drone.telemetry.position_problem:
                 raise DroneError(self._must_land())
-            if self.drone.telemetry.mode in COMING_DOWN:
-                time.sleep(0.3)  # the reason may arrive just after the new mode
-                state = self.drone.telemetry.battery_state
+            state = self.drone.telemetry
+            if state.mode in COMING_DOWN or state.fence_crossed:
+                time.sleep(0.3)  # the mode and the reason do not arrive together
+                state = self.drone.telemetry
                 raise DroneError(
-                    BATTERY_WORDS.get(state, "The drone stopped the search by itself")
+                    FENCE_WORDS.get(state.fence_crossed)
+                    or BATTERY_WORDS.get(state.battery_state)
+                    or "The drone stopped the search by itself"
                 )
             if time.monotonic() > deadline:
                 raise DroneError(f"Did not reach {description} in time")

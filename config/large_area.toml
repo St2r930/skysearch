@@ -39,3 +39,12 @@ low_percent = 20
 critical_percent = 10
 low_volts = 10.8
 critical_volts = 10.2
+
+[fence]
+# The drone guards the fence itself. If it crosses it, it flies home.
+# Distance from the field, the route and the takeoff point to the fence.
+# Chosen from a test: the drone needed 6.5 m at 5 m/s to turn back.
+# A faster drone needs more. Keep twice this distance free around the field.
+distance_m = 7
+# How far the ceiling is above the flying height. The drone needed 2.2 m.
+above_m = 3

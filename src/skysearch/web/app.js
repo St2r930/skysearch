@@ -241,7 +241,7 @@ function trace(p, points, closed = false) {
 /** Fit everything on the screen. Returns a function from metres to pixels. */
 function makeView(width, height) {
   const border = (flight.height_m * Math.max(flight.view_across, flight.view_along)) / 4;
-  const points = [...flight.area, ...flight.route, [0, 0]];
+  const points = [...flight.area, ...(flight.fence ?? []), ...flight.route, [0, 0]];
   for (let i = 0; i < samples.length; i += 4) {
     points.push([samples[i].x, samples[i].y]);
     if (samples[i].true && samples[i].armed) points.push(samples[i].true);
@@ -306,6 +306,13 @@ function draw(now) {
   pen.strokeStyle = colour("ink");
   pen.lineWidth = 2;
   pen.stroke();
+
+  if (flight.fence) {
+    trace(pen, place(flight.fence), true);
+    pen.setLineDash([12, 6]);
+    pen.strokeStyle = colour("critical");
+    pen.stroke();
+  }
 
   trace(pen, place(flight.route));
   pen.setLineDash([5, 7]);
@@ -475,6 +482,7 @@ function showNumbers() {
   const s = stateAt(clock);
   $("untrusted").hidden = isTrusted(s);
   put("apart", s.true ? `It is really ${metresApart(s).toFixed(0)} m from where it thinks it is.` : "Nobody knows where it really is.");
+  put("ceiling", flight.ceiling_m ? `Ceiling ${flight.ceiling_m} m` : "");
   put("height", Math.max(0, s.height).toFixed(1));
   put("speed", s.speed.toFixed(1));
   if (s.battery !== null && s.battery >= 0) {

@@ -39,6 +39,7 @@ def plan(options):
     print(f"Lines:           {result.line_count}, {result.line_spacing_m:.1f} m apart")
     print(f"Total distance:  {result.distance_m:.0f} m, with the way there and back")
     print(f"Flight time:     about {minutes} min {seconds:02d} s (estimate)")
+    print(f"Fence:           ceiling at {result.ceiling_m:g} m, wall outside the field")
     if result.outside_m > 0.05:
         print(f"Outside area:    the lines go up to {result.outside_m:.1f} m past the edge")
     else:

@@ -11,7 +11,7 @@ import pytest
 from skysearch import planner
 from skysearch.cli import main
 from skysearch.picture import draw_plan
-from skysearch.planner import ground_width, make_plan
+from skysearch.planner import gap_to_edge, ground_width, make_plan
 from skysearch.settings import SettingsError, SurveySettings, load_settings
 
 CONFIG = Path(__file__).parent.parent / "config"
@@ -25,7 +25,7 @@ def settings_for(corners_m, height_m=10.0, keep_inside=False, margin=0.0):
     area = tuple(planner.to_position(corner, TAKEOFF) for corner in corners_m)
     return SurveySettings(
         area, TAKEOFF, height_m, 5.0, keep_inside, margin, 62.0, 48.0, 0.2,
-        20.0, 10.0, 10.8, 10.2,
+        20.0, 10.0, 10.8, 10.2, 3.0, 3.0,
     )
 
 
@@ -268,3 +268,17 @@ def test_missing_settings_file_gives_an_error(capsys):
 def test_picture_shows_every_line():
     plan = make_plan(load_settings(EXAMPLE))
     assert draw_plan(plan).count("url(#arrow)") == plan.line_count
+
+
+@pytest.mark.parametrize("name", ["small_field", "large_area"])
+def test_fence_keeps_its_distance_and_never_cuts_the_way_home(name):
+    settings = load_settings(CONFIG / f"{name}.toml")
+    plan = make_plan(settings)
+    places = [*plan.area, *plan.route, (0, 0)]
+    gaps = [gap_to_edge(p, plan.fence) for p in places]
+    assert settings.distance_m - 0.01 <= min(gaps) < settings.distance_m * 1.05
+    for x, y in places:
+        for part in range(1, 10):
+            home = (x * part / 10, y * part / 10)
+            assert gap_to_edge(home, plan.fence) >= settings.distance_m - 0.01
+    assert plan.ceiling_m == settings.height_m + 3

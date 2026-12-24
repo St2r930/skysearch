@@ -21,6 +21,8 @@ READY_FOR_S = 2.0
 LOW_VOLTAGE_FOR_S = 10  # shorter dips are normal when the motors work hard
 GPS_LOST_AFTER_S = 1.0  # on the drone's clock; one missing message is no problem
 GPS_LOST, GPS_JUMPED = "lost", "jumped"
+FENCE_CEILING, FENCE_WALL = 1, 4  # ArduCopter's numbers for them
+FENCE_SIDE, FENCE_TOP = "side", "top"
 BATTERY_LOW, BATTERY_CRITICAL = "low", "critical"
 
 
@@ -48,6 +50,7 @@ class Telemetry:
     battery_used_mah: int | None = None  # since the drone was switched on
     battery_state: str | None = None  # None, "low" or "critical", says the drone
     position_problem: str | None = None  # in the air: None, "lost" or "jumped"
+    fence_crossed: str | None = None  # None, "side" or "top", says the drone
     # Where a simulated drone really is. Only for showing and checking: a real
     # drone does not have this, so nothing that flies may use it.
     true_position: tuple | None = None  # (latitude, longitude)
@@ -233,6 +236,9 @@ class Listener:
             self._texts.append(message.text)
             if message.text.startswith("GPS Glitch"):
                 changes = self._gps_jumped()
+            if message.text.endswith((" fence breached", " fences breached")):
+                top = message.text.startswith("Max Alt")
+                changes = {"fence_crossed": FENCE_TOP if top else FENCE_SIDE}
             # The same news as above, but it comes at once.
             if message.text.startswith("Battery 1 is critical"):
                 changes = {"battery_state": BATTERY_CRITICAL}
@@ -321,6 +327,13 @@ class Drone(Listener):
         # A simulator may run faster than real time. The drone counts seconds
         # on its own clock, so our heartbeat has to keep up with it.
         self._heartbeat_period_s = HEARTBEAT_PERIOD_S / max(1, parameter.param_value)
+
+    def wait_for_position(self):
+        """Wait until the drone knows where it stands."""
+        self._wait_until(
+            lambda: self.telemetry.position_good and self.telemetry.latitude is not None,
+            90, "a good position",
+        )
 
     def get_ready(self):
         """Wait until the drone has started up, then prepare it for flying.
@@ -436,6 +449,65 @@ class Drone(Listener):
         # 16 is ArduCopter's own value. 8: once landing, a new problem (link,
         # battery) does not change that to flying home.
         self.set_parameter("FS_OPTIONS", 16 + 8)
+
+    def set_fence(self, corners, top_m):
+        """A wall around `corners` (latitude, longitude) and a ceiling.
+
+        The drone guards them itself, also without our program. If it crosses
+        one, it flies home. It refuses to start outside the fence.
+        """
+        self.set_parameter("FENCE_ENABLE", 0)  # while it changes
+        self._upload_fence(corners)
+        self.set_parameter("FENCE_ALT_MAX", top_m)
+        self.set_parameter("FENCE_TYPE", FENCE_CEILING + FENCE_WALL)
+        self.set_parameter("FENCE_ACTION", 1)  # 1: fly home, or land if it can't
+        self.set_parameter("FENCE_ENABLE", 1)
+
+    def remove_fence(self):
+        """For landing on the spot: a crossed fence would stop the landing."""
+        self.set_parameter("FENCE_ENABLE", 0)
+
+    def _upload_fence(self, corners):
+        """The drone asks for the corners one by one and then says "accepted"."""
+        points = [(round(a * 1e7), round(b * 1e7)) for a, b in corners]
+        send = self._link.mav
+        answer = self._ask_fence(send.mission_count_send, len(points))
+        for number, point in enumerate(points):
+            if answer is None or "REQUEST" not in answer.get_type() or answer.seq != number:
+                break
+            answer = self._ask_fence(
+                send.mission_item_int_send, number, mavlink.MAV_FRAME_GLOBAL,
+                mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, 0, 0,
+                len(points), 0, 0, 0, *point, 0,
+            )
+        accepted = (
+            answer is not None and answer.get_type() == "MISSION_ACK"
+            and answer.type == mavlink.MAV_MISSION_ACCEPTED
+        )
+        if not accepted or self._read_fence() != points:
+            raise DroneError("The drone did not accept the fence")
+
+    def _read_fence(self):
+        """The corners that the drone really has, to compare them with ours."""
+        send = self._link.mav
+        answer = self._ask_fence(send.mission_request_list_send)
+        if answer is None or answer.get_type() != "MISSION_COUNT":
+            return None
+        points = []
+        for number in range(answer.count):
+            item = self._ask_fence(send.mission_request_int_send, number)
+            if item is None or item.get_type() != "MISSION_ITEM_INT" or item.seq != number:
+                return None
+            points.append((item.x, item.y))
+        return points
+
+    def _ask_fence(self, send, *arguments):
+        kind = mavlink.MAV_MISSION_TYPE_FENCE
+        return self._ask(
+            send, (*self._target, *arguments, kind),
+            lambda m: m.get_type().startswith("MISSION_")
+            and getattr(m, "mission_type", None) == kind,
+        )
 
     def arm(self):
         """Start the motors. The safety check runs again first."""

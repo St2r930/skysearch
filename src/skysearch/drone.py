@@ -34,6 +34,10 @@ LINK_GAP_S = 1.5  # positions normally come 4 times a second
 SAME_MOMENT_S = 2.0  # a switch and its new mode are not reported together
 SWITCH_STEPS = (1231, 1361, 1491, 1621, 1750)  # ArduCopter's six switch positions
 GPS_ADVICE = "GPS can't be trusted. Switch to ALT_HOLD and turn the fence off"
+MOTORS_ADVICE = ("The drone is on the ground, but its motors are still running. "
+                 "Stay away from it")
+DOWN_FOR_S = 5.0  # normally the motors stop 2 seconds after the landing
+LOWER_BY_M = 0.1  # a landing drone does this 5 times a second
 BATTERY_LOW, BATTERY_CRITICAL = "low", "critical"
 
 
@@ -65,6 +69,7 @@ class Telemetry:
     battery_used_mah: int | None = None  # since the drone was switched on
     battery_state: str | None = None  # None, "low" or "critical", says the drone
     position_problem: str | None = None  # in the air: None, "lost" or "jumped"
+    landed_motors_on: bool = False  # it is on the ground and does not switch off
     fence_on: bool | None = None  # the drone guards the fence now
     fence_crossed: str | None = None  # None, "side" or "top", says the drone
     pilot_has_control: bool = False  # a person chose the mode it is in now
@@ -73,6 +78,12 @@ class Telemetry:
     # drone does not have this, so nothing that flies may use it.
     true_position: tuple | None = None  # (latitude, longitude)
     target: tuple | None = None  # (latitude, longitude) it is flying to
+
+    @property
+    def motors_warning(self):
+        """For everybody near the drone, or None. Only a warning: a command to
+        stop the motors would be deadly if the drone was still in the air."""
+        return MOTORS_ADVICE if self.armed and self.landed_motors_on else None
 
     @property
     def pilot_warning(self):
@@ -118,6 +129,7 @@ class Listener:
         self.on_change = None  # called with (Telemetry, text or None) for all news
         self.radio_off = False  # for tests: nothing gets out, nothing comes in
         self._gps_bad_since = None  # on the drone's clock
+        self._lowest = None  # (height, when) of this landing
         self._gap_at = None  # end of the last pause in the drone's messages
         self._switch = None  # position of the mode switch on the pilot's radio
         self._switch_moved_at = None  # these three are on the drone's clock
@@ -254,6 +266,7 @@ class Listener:
                 "clock_s": message.time_boot_ms / 1000,
             }
             changes |= self._watch_unexplained_mode(changes["clock_s"])
+            changes |= self._watch_landing(changes["height_m"], changes["clock_s"])
         elif kind == "RC_CHANNELS":
             changes = self._watch_switch(message.chan5_raw)
         elif kind == "POSITION_TARGET_GLOBAL_INT":
@@ -369,6 +382,23 @@ class Listener:
     def _is_recent(self, moment):
         clock = self._telemetry.clock_s
         return None not in (moment, clock) and clock - moment <= SAME_MOMENT_S
+
+    def _watch_landing(self, height_m, clock_s):
+        """A landing drone that gets no lower has reached the ground.
+
+        The drone itself may not notice it: in wind it leans against the wind,
+        thinks that it still flies, and leaves its motors on.
+        """
+        now = self._telemetry
+        coming_down = now.mode == "LAND" or (now.mode == "RTL" and height_m < 1)
+        if now.armed and now.landed_motors_on and height_m < self._lowest[0] + 1:
+            return {}  # a small change of the measured height means nothing
+        if not (now.armed and coming_down):
+            self._lowest = None
+            return {"landed_motors_on": False}
+        if self._lowest is None or height_m <= self._lowest[0] - LOWER_BY_M:
+            self._lowest = (height_m, clock_s)
+        return {"landed_motors_on": clock_s - self._lowest[1] >= DOWN_FOR_S}
 
     def _watch_gps_fix(self, has_fix):
         """GPS that stays away is a problem. GPS that comes back is good news."""

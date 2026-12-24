@@ -22,7 +22,7 @@ from skysearch.drone import (
 )
 from skysearch.flightlog import FlightLog
 from skysearch.planner import is_inside, to_metres, to_position
-from skysearch.progress import ARRIVED_WITHIN_M, HEIGHT_WITHIN_M, Progress
+from skysearch.progress import ARRIVED_WITHIN_M, HEIGHT_WITHIN_M, Progress, WayHome
 
 TAKEOFF_WITHIN_M = 3.0  # the drone must start this close to the planned point
 RETURN_TRIES = 3
@@ -36,6 +36,7 @@ BATTERY_WORDS = {BATTERY_CRITICAL: "Battery almost empty", BATTERY_LOW: "Low bat
 
 POINT_NOT_REACHED = "Point not reached"
 HEIGHT_NOT_REACHED = "Takeoff height not reached"
+NO_WAY_HOME = "Can't fly home"
 PILOT_WORDS = "Pilot has control"
 FENCE_WORDS = {FENCE_SIDE: "Fence crossed", FENCE_TOP: "Too high"}
 
@@ -63,6 +64,8 @@ class Flight:
         self.problem = None  # why the survey ended early, if it did
         self.stopped_by_user = False
         self._land_reason = None  # once set, it stays: GPS may come back
+        self._landing_said = False
+        self._motors_warned = False
         self._fence_removed = False
         self._stop = threading.Event()
 
@@ -203,6 +206,7 @@ class Flight:
         self._command_return()
         deadline = time.monotonic() + self._return_limit()
         landing = self.drone.telemetry.mode == "LAND"
+        way_home = WayHome()
         while self.drone.telemetry.armed:
             height = self.drone.telemetry.height_m
             above_home = math.hypot(*self._position()) < TAKEOFF_WITHIN_M
@@ -210,18 +214,45 @@ class Flight:
                 landing = True
                 self.log.event("Landing")
             self._check_pilot()
+            if self.drone.telemetry.mode == "RTL" and not landing:
+                self._check_way_home(way_home)
+                # Slow is fine. _check_way_home ends a flight that gets nowhere.
+                deadline = time.monotonic() + self._return_limit()
             self._land_if_needed()
+            on_ground = self._warn_about_motors()
             if self._stop.is_set():
                 self._stop.clear()
+                if on_ground:
+                    raise DroneError("The program ends, but the motors are still running")
                 say("Already returning. The program ends after landing.")
             if self.drone.link_lost:
                 self._wait_for_link()
                 self._command_return()
-            if time.monotonic() > deadline:
+                way_home = WayHome()  # nobody was watching in the meantime
+            if time.monotonic() > deadline and not on_ground:
                 raise DroneError("The drone has not landed in time. Check it!")
             time.sleep(0.05)
         say("Landed. Motors are off.")
         self.log.event("Landed, motors off")
+
+    def _check_way_home(self, way_home):
+        """The last option: if flying home gets nowhere, land on the spot."""
+        state = self.drone.telemetry
+        if self._must_land() or self.drone.link_lost or state.clock_s is None:
+            return
+        distance = math.hypot(*self._position())
+        to_climb = self.settings.height_m - state.height_m
+        if way_home.is_impossible(distance, to_climb, state.clock_s):
+            self._land_reason = NO_WAY_HOME
+
+    def _warn_about_motors(self):
+        """Is it on the ground with running motors? Then say so, and only that."""
+        warning = self.drone.telemetry.motors_warning
+        if warning and not self._motors_warned:
+            self._motors_warned = True
+            say(f"WARNING: {warning}.")
+            self.log.event(warning)
+        return warning is not None
 
     def _leave_to_pilot(self):
         """A person has the drone. From here on this program only listens.
@@ -241,6 +272,7 @@ class Flight:
                 warned = True
                 say(f"WARNING FOR THE PILOT: {state.pilot_warning}.")
                 self.log.event(state.pilot_warning)
+            self._warn_about_motors()
             words = self._who_flies(state)
             if words and words != said:
                 said = words
@@ -288,11 +320,14 @@ class Flight:
                 return
             except DroneError as error:
                 say(f"Return command failed ({attempt} of {RETURN_TRIES}): {error}")
-        raise DroneError("THE DRONE MAY STILL BE FLYING: it did not accept 'return'")
+        if self.drone.link_lost:
+            return  # it has its own protection for that
+        self._land_reason = self._land_reason or NO_WAY_HOME
 
     def _land_if_needed(self):
         """Land on the spot when flying home is not safe.
 
+        No way home: too much wind, or something holds the drone.
         Bad position: the drone alone would notice too late or not at all.
         Critical battery: the drone lands alone, but it decides that only once.
         If one of our commands crossed its decision, this repeats it.
@@ -301,16 +336,18 @@ class Flight:
         reason = self._must_land()
         if not reason or not state.armed:
             return
-        if self.problem != reason:
-            self.problem = reason
+        if not self._landing_said and self.problem != reason:
+            before = f"{self.problem} + " if self.problem and reason == NO_WAY_HOME else ""
+            self.problem = before + reason
             say(f"{reason}. The drone lands where it is.")
             self.log.event(f"{reason}: landing here", problem=reason)
+        self._landing_said = True
         if state.mode != "LAND":
             try:
                 self.drone.set_mode("LAND")
             except DroneError as error:
                 say(f"Landing command failed, trying again: {error}")
-        elif not self._fence_removed:
+        elif not self._fence_removed and reason != NO_WAY_HOME:
             # Braking or wind can carry it over the fence. The drone would
             # then stop landing and fly home, so the fence has done its work.
             try:

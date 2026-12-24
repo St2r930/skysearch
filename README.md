@@ -71,6 +71,40 @@ after the landing. Closing the terminal or a normal `kill` does the same.
 
 ### When something goes wrong
 
+Every protection was tested in the simulator only, never with a real drone. If
+two problems happen together, the drone does the safer thing: landing on the spot
+wins over flying home. After a failure it never goes back to the search.
+
+| What went wrong | What the drone does | Tested | Known limits |
+| --- | --- | --- | --- |
+| Radio link lost | Flies home and lands | Yes, `demo link` | In too much wind nobody tells it to land early |
+| Our program crashed or was killed | Flies home and lands | Yes, `demo kill` | The same |
+| Low battery | Flies home and lands | Yes, `demo battery` | The battery limits fit only the simulated battery |
+| Battery almost empty | Lands where it is | Yes, `demo battery` | Can land outside the field |
+| GPS lost | Lands where it is | Yes, `demo gps` | Drifts with the wind while it lands |
+| GPS position jumps | Lands where it is | Yes, `demo gps` | A jump of 3 m was not noticed. If the link is lost too, it flies to a wrong home |
+| Fence crossed | Flies home and lands | Yes, `demo fence` | Needs GPS. The drone goes up to 6.5 m past it before it turns |
+| Point not reached | Flies home and lands | Yes, `demo stuck` | Notices it after 10 seconds |
+| Can't fly home | Lands where it is | Yes, `demo land` | Needs our program and the link. The wind carries the drone while it lands |
+| On the ground, but the motors still run | Nothing. The page warns, a person must act | Yes, `demo land` | Our program never forces the motors off |
+| The pilot takes over | What the pilot wants. Our program sends only its heartbeat | Yes, `demo pilot` | The drone's own protections can still take over, see the pilot's rules below |
+| GPS jumps while the pilot flies | The page tells the pilot what to do | Yes, `demo pilot-gps` | The pilot has about 10 seconds |
+
+> **Wind limit, for the simulator only: do not start above 5 m/s.** Up to there
+> every test flight ended normally, on both example fields. Only steady wind was
+> tested, without gusts. A real drone needs its own limit, measured with that drone.
+
+| Steady wind | What happened in the simulator |
+| --- | --- |
+| Up to 5 m/s | The whole search, flight home, landing, motors off |
+| 6 to 7 m/s | The same, but the motors can stay on after the landing |
+| 10 m/s | The small field worked. On the large field the battery was almost empty before the drone was home, so it landed 148 m away |
+| 10.25 m/s | It came home against the wind at only 0.1 m/s |
+| From 10.5 to 11 m/s | It could not fly home against the wind |
+| 12 m/s and more | It was blown away already during the search |
+
+The same protections in detail:
+
 **Lost link:** the program sends the drone a heartbeat every second. If the
 drone hears none for 5 seconds, it flies home and lands by itself. If the link
 comes back, the flight home goes on; the search never restarts. To cause this
@@ -195,13 +229,40 @@ Why 10 seconds: I measured three healthy flights in the simulator, one of them i
 10 m/s wind. The longest time without coming closer was 3.75 seconds during the
 takeoff and 1.75 seconds after it.
 
-> **Too much wind is not solved yet.** From 12 m/s the simulated drone could not
-> hold its place. It was blown over the fence and could not fly home either. In
-> 12 m/s wind it ended more than 600 m away with an almost empty battery. So do
-> not start in strong wind.
->
-> If the wind is 7 m/s or more even at the ground, the drone lands but may not
-> switch its motors off by itself, because it leans into the wind.
+**Landing on the spot, the last option:** flying home does not always work. The
+wind can be stronger than the drone, or something holds it. So the program
+watches the flight home. It orders a landing if the drone
+
+- was not getting closer for 20 seconds, or
+- was blown 10 m further away, or
+- does not accept the command to fly home.
+
+Slow is fine as long as the drone gets closer: in 10.25 m/s wind it needed almost
+4 minutes for 22 m and still came home. The battery was then almost at its low limit. This command flies four times: too much
+wind, stuck and not able to move home, a slow flight home against the wind, and
+the same strong wind while the pilot has control:
+
+```sh
+uv run skysearch demo land
+```
+
+How far from the start it landed, in wind that was too strong from the beginning:
+
+| Wind | Without this protection | With it |
+| --- | --- | --- |
+| 12 m/s | more than 600 m | 64 m |
+| 15 m/s | more than 1200 m | 124 m |
+| 18 m/s | more than 2700 m | 186 m |
+
+About half of the distance or more comes from the landing itself: it takes about
+20 seconds, and the wind carries the drone all the time.
+
+> **The motors can stay on after a landing in wind.** The drone leans against the
+> wind and thinks that it still flies. The page then warns: "The drone is on the
+> ground, but its motors are still running. Stay away from it". Our program never
+> forces the motors off, because that would be deadly for a drone in the air. The
+> pilot stops them: ALT_HOLD, and the throttle stick all the way down. In the
+> simulator the motors stopped about 12 seconds later, also in 18 m/s wind.
 
 **Pilot takeover:** a person with a radio always wins. When the pilot changes the
 flight mode, our program stops sending flying commands at once and never starts
@@ -257,6 +318,10 @@ uv run skysearch demo pilot-gps
 > on ALT_HOLD, move it to another mode and back. Then steer by eye: ALT_HOLD keeps
 > the height but not the place. In 3 m/s wind the drone drifted about 100 m in
 > less than a minute with the sticks in the middle.
+
+> **The pilot's rule in too much wind:** turn the fence off, then switch to LAND.
+> With the fence on, the drone drifted over it while landing, stopped the landing
+> and tried to fly home. It landed 212 m away. With the fence off, LAND worked at once.
 
 The fence is always on before takeoff: the program asks the drone just before the
 motors start, and does not start if the fence is off. The fence switch on the

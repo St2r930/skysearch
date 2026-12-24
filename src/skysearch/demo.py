@@ -37,6 +37,7 @@ GPS_JUMP_M = 30
 JUMP_CHASE_M = 10  # stopping takes about 6 m; more would mean chasing the jump
 OUTSIDE_START_M = 10  # from the fence
 KILL_BEFORE_FENCE_M = 4
+BLOWN_AT_MOST_M = 100  # in 12 m/s wind
 JUST_ABOVE_PERCENT = 0.2  # the flight uses this up in about a second
 
 
@@ -504,6 +505,93 @@ class TakeoffNotReached(PointNotReached):
         return watcher.flying and watcher.log.path[-1].height_m > 1.5  # it still rises
 
 
+class NoWayHome(LostLink):
+    """The wind is stronger than the drone. It is blown over the fence, tries to
+    fly home, and only gets further away."""
+
+    name = "land_wind"
+    title = "Wind too strong to fly home"
+    moment = "the takeoff"
+    problem = watch.NO_WAY_HOME
+    needs_control = True
+    has_radio = True
+    wind_m_s = 12
+    speedup = 3
+    announcement = "TEST: the wind is too strong for this drone"
+
+    def is_time(self, watcher):
+        return watcher.flying
+
+    def cause(self, test):
+        _wait(lambda: test.watcher.mode == "LAND", 120, None, "the landing")
+        self.wait_for_the_ground(test)
+
+    def wait_for_the_ground(self, test):
+        watcher = test.watcher
+        _wait(lambda: watcher.landed or watcher.motors_warning, 120, None, "the ground")
+        if watcher.landed:
+            return
+        # It leans against the wind and thinks that it still flies. ALT_HOLD
+        # does not hold a place, so there it does not lean. Nothing is forced.
+        _drone_seconds(test, 8)  # time to see the warning on the page
+        watcher.log.event("TEST: the pilot switches to ALT_HOLD, throttle down")
+        test.radio.throttle_down()
+        test.radio.switch("ALT_HOLD")
+
+    def after_landing(self, flight):
+        pass
+
+
+class StuckOnWayHome(PointNotReached):
+    """First it is stuck in the search, and then it can't move home either.
+
+    The simulator can't hold a drone, so its speed for flying home is 1 cm/s.
+    """
+
+    name = "land_stuck"
+    title = "Stuck, and it can't move home either"
+    problem = f"{watch.POINT_NOT_REACHED} + {watch.NO_WAY_HOME}"
+    expected_modes = ["RTL", "LAND"]
+
+    def cause(self, test):
+        test.control.set_parameter("RTL_SPEED_MS", 0.01)
+        super().cause(test)
+
+
+class SlowWayHome(LostLink):
+    """Strong wind against it, but it still gets closer. It must fly home."""
+
+    name = "land_slow"
+    title = "Slow flight home against the wind"
+    moment = "line 3"
+    problem = None
+    needs_control = True
+    speedup = 3
+    wind_on_way_home_m_s = 10
+    seconds = metres = None  # for the way home
+
+    @property
+    def announcement(self):
+        return (f"TEST: search stopped, and now {self.wind_on_way_home_m_s:g} m/s "
+                "wind against the drone")
+
+    def is_time(self, watcher):
+        return watcher.point == 5 and _position(watcher)[0] > 15
+
+    def cause(self, test):
+        test.control.set_wind(self.wind_on_way_home_m_s, test.watcher.settings.height_m)
+        test.flight.terminate()  # the polite way: the program flies the drone home
+        _wait(lambda: test.watcher.mode == "RTL", 60, None, "the flight home")
+        started = test.watcher.log.path[-1].clock_s
+        self.metres = _distance_home(test.watcher)
+        _wait(lambda: test.watcher.mode == "LAND" or _distance_home(test.watcher) < 3,
+              200, None, "the way home")
+        self.seconds = test.watcher.log.path[-1].clock_s - started
+
+    def after_landing(self, flight):
+        pass
+
+
 class NormalInWind(LostLink):
     name = "fence_normal"
     title = "A normal flight in wind"
@@ -756,6 +844,37 @@ class PilotIsLate(PilotKeepsTheFence):
         self.land_by_hand(test)
 
 
+class PilotNoWayHome(PilotInSearch):
+    """The pilot flies home, but the wind is too strong. The pilot decides."""
+
+    name = "land_pilot"
+    title = "The pilot has control in wind that is too strong"
+    expected_modes = ("LOITER", "RTL", "LAND", "ALT_HOLD")
+    announcement = "TEST: the wind gets too strong, and the pilot takes over"
+    strong_wind_m_s = 11  # just too strong
+    moment = "line 1"
+    waited_s = 25  # our program alone would order a landing after 20, or 10 m
+    got_closer_m = None  # in the last 20 seconds of the wait
+
+    def is_time(self, watcher):
+        return watcher.point == 1 and _position(watcher)[0] > 10
+
+    def cause(self, test):
+        test.control.set_wind(self.strong_wind_m_s)
+        self.take_over(test)
+        # With the fence on, crossing it would turn the landing into a flight home.
+        test.watcher.log.event("TEST: the pilot turns the fence off")
+        test.radio.fence(on=False)
+        self.finish(test, "RTL")
+        _wait(lambda: test.watcher.mode == "RTL", 30, None, "the flight home")
+        _drone_seconds(test, self.waited_s - 20)
+        before = _distance_home(test.watcher)
+        _drone_seconds(test, 20)
+        self.got_closer_m = before - _distance_home(test.watcher)
+        self.finish(test, "LAND")
+        NoWayHome.wait_for_the_ground(self, test)
+
+
 class LowBatteryNoPilot(LowBattery):
     """The drone changes the mode itself. Nobody touches the radio."""
 
@@ -785,6 +904,7 @@ FAILURES = {
     "pilot": [PilotInSearch, PilotInTakeoff, PilotOnWayHome, PilotThenLowBattery,
               PilotThenGpsLost, PilotSwitchesBack, LowBatteryNoPilot],
     "stuck": [PointNotReached, TakeoffNotReached, NormalInStrongWind],
+    "land": [NoWayHome, StuckOnWayHome, SlowWayHome, PilotNoWayHome],
     "pilot-gps": [PilotGpsJumps, PilotKeepsTheFence, PilotIsLate],
 }
 
@@ -863,6 +983,29 @@ def check(failure, watcher, flight_exit_code=None):
     home = _distance_home(watcher)
     if isinstance(failure, PilotInSearch):
         return _check_pilot(failure, watcher, flight_exit_code)
+    if isinstance(failure, NoWayHome):
+        away = math.dist((0, 0), to_metres(
+            watcher.log.path[-1].true_position, watcher.settings.takeoff
+        ))
+        return [
+            ("It noticed that flying home did not work",
+             watch.NO_WAY_HOME in (watcher.problem or "")),
+            (f"It landed {away:.0f} m from the start (before this protection: more than "
+             "600 m)", away < BLOWN_AT_MOST_M),
+            ("The page warned that the motors were still running",
+             watcher.motors_warning is not None),
+            ("The pilot stopped them with ALT_HOLD and throttle down",
+             watcher.modes_after_pilot == ["ALT_HOLD"]),
+            ("It never went back to the search", not watcher.searched_after_problem),
+        ]
+    if isinstance(failure, SlowWayHome):
+        return [
+            ("It did not land by mistake", watch.NO_WAY_HOME not in (watcher.problem or "")),
+            (f"It needed {failure.seconds:.0f} seconds for {failure.metres:.0f} m",
+             failure.seconds > 2 * failure.metres / watcher.settings.speed_m_s),
+            (f"It landed near the start ({home:.2f} m away)", home < LANDED_WITHIN_M),
+            ("It never went back to the search", not watcher.searched_after_problem),
+        ]
     if isinstance(failure, NormalInWind):
         closest = -past_fence(watcher)[0]
         return [
@@ -955,6 +1098,13 @@ def _check_pilot(failure, watcher, flight_exit_code):
     else:
         results.append(("No protection took the drone from the pilot",
                         watcher.problem is None and watcher.pilot))
+    if isinstance(failure, PilotNoWayHome):
+        results += [
+            (f"Flying home did not work ({-failure.got_closer_m:.0f} m further away in 20 "
+             "seconds), and our program ordered nothing", failure.got_closer_m < 0),
+            ("The page warned that the motors were still running",
+             watcher.motors_warning is not None),
+        ]
     if isinstance(failure, PilotSwitchesBack):
         results.append((
             f"Back in the program's mode it stayed in place ({failure.moved:.1f} m)",

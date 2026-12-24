@@ -254,7 +254,7 @@ function makeView(width, height) {
     top = Math.max(top, y + border);
   }
   const room = 56; // for the legend below the map
-  const above = samples.every((s) => isTrusted(s) && !s.pilot) ? 0 : 90; // for the notes
+  const above = samples.every((s) => isTrusted(s) && !s.pilot && !s.motors_warning) ? 0 : 90; // for the notes
   const scale = Math.min(width / (right - left), (height - room - above) / (top - bottom));
   const [cx, cy] = [(left + right) / 2, (bottom + top) / 2];
   const middle = (height - room + above) / 2;
@@ -481,6 +481,8 @@ function showNumbers() {
   $("seen-bar").style.width = `${seen.percent()}%`;
   if (!samples.length) return;
   const s = stateAt(clock);
+  $("motors").hidden = !s.motors_warning;
+  $("motors").firstChild.textContent = s.motors_warning ?? "";
   $("warning").hidden = !s.pilot_warning;
   $("warning").firstChild.textContent = s.pilot_warning ?? "";
   $("pilot").hidden = !(s.pilot && s.armed);

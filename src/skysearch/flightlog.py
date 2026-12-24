@@ -80,6 +80,7 @@ class FlightLog:
             "battery": t.battery_percent, "armed": t.armed,
             "pilot": t.pilot_has_control,
             "pilot_warning": t.pilot_warning,
+            "motors_warning": t.motors_warning,
             "fence_on": t.fence_on,
             "trusted": t.position_problem is None,
             "true": self._true_position(t),

@@ -10,7 +10,7 @@ import time
 
 from skysearch.drone import FENCE_TOP, GPS_JUMPED, GPS_LOST, DroneError, Listener
 from skysearch.planner import to_metres
-from skysearch.progress import HEIGHT_WITHIN_M, STUCK_AFTER_S, Progress
+from skysearch.progress import HEIGHT_WITHIN_M, STUCK_AFTER_S, Progress, WayHome
 
 SAME_POINT_M = 0.5
 LANDING_WITHIN_M = 3.0
@@ -19,11 +19,12 @@ LOW_BATTERY = "Low battery"
 PILOT = "Pilot has control"
 POINT_NOT_REACHED = "Point not reached"
 HEIGHT_NOT_REACHED = "Takeoff height not reached"
+NO_WAY_HOME = "Can't fly home"
 CROSSED, TOO_HIGH = "Fence crossed", "Too high"
 EMPTY_BATTERY = "Battery almost empty"
 GPS_WORDS = {GPS_LOST: "GPS lost", GPS_JUMPED: "GPS position jumped"}
 # These end in a landing. Flying home is never the drone's answer to them.
-LANDING_REASONS = {EMPTY_BATTERY, *GPS_WORDS.values()}
+LANDING_REASONS = {EMPTY_BATTERY, NO_WAY_HOME, *GPS_WORDS.values()}
 
 
 class Watcher:
@@ -43,6 +44,8 @@ class Watcher:
         self.landing_from = None  # where "land on the spot" began, in metres
         self.gps_came_back = False
         self._progress = Progress()
+        self._way_home = WayHome(earlier=1)
+        self.motors_warning = None  # the latest one
         self.pilot = False  # has control now
         self.pilot_warning = None  # the latest one
         self.modes_after_pilot = []  # every mode since the takeover
@@ -89,6 +92,9 @@ class Watcher:
         if telemetry.pilot_warning and not self.pilot_warning:
             self.pilot_warning = telemetry.pilot_warning
             self.log.event(self.pilot_warning)
+        if telemetry.motors_warning and not self.motors_warning:
+            self.motors_warning = telemetry.motors_warning
+            self.log.event(self.motors_warning)
         if telemetry.mode != self.mode:
             self._new_mode(telemetry)
         elif pilot_changed:
@@ -98,6 +104,7 @@ class Watcher:
             self._find_stuck(telemetry)
         elif telemetry.mode == "RTL" and not self._landing:
             self._find_landing(telemetry)
+            self._find_no_way_home(telemetry)
 
     def _read_text(self, text):
         if text.startswith("GCS Failsafe Cleared"):
@@ -125,6 +132,7 @@ class Watcher:
 
     def _new_mode(self, telemetry):
         self.mode = telemetry.mode
+        self._way_home = WayHome(earlier=1)
         if self.mode == "LAND" and telemetry.latitude is not None:
             self.landing_from = to_metres(
                 (telemetry.latitude, telemetry.longitude), self.settings.takeoff
@@ -195,6 +203,19 @@ class Watcher:
         )
         if stuck:
             self._add_problem(words)
+
+    def _find_no_way_home(self, telemetry):
+        """The same question as in the flight program, for the page."""
+        if self._landing or self.modes_after_pilot or telemetry.position_problem:
+            return
+        if None in (telemetry.latitude, telemetry.height_m, telemetry.clock_s):
+            return
+        distance = math.hypot(*to_metres(
+            (telemetry.latitude, telemetry.longitude), self.settings.takeoff
+        ))
+        to_climb = self.settings.height_m - telemetry.height_m
+        if self._way_home.is_impossible(distance, to_climb, telemetry.clock_s):
+            self._add_problem(NO_WAY_HOME)
 
     def _find_landing(self, telemetry):
         if telemetry.latitude is None:

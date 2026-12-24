@@ -5,9 +5,28 @@ with its camera.
 
 **Status: early, simulator only.** The program plans a survey route, flies it
 with a simulated drone, returns and lands. It cannot detect people yet and has
-never flown a real drone.
+never flown a real drone. I am also [building the real drone](#building-the-real-drone).
 
 ![Live map during a simulated flight](docs/images/live_map.png)
+
+## Building the real drone
+
+> **Real drone, but not flown by SkySearch.** These pictures show the drone that
+> I built and flew myself. The search program has only flown in the simulator.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/build/soldering.gif" width="100%" alt="Close-up of a soldering iron next to the flight controller"><br><b>1. Soldering</b> the wires next to the flight controller</td>
+    <td width="50%"><img src="docs/images/build/joints.jpg" width="100%" alt="The flight controller with a row of solder joints on its right side"><br><b>2. The solder joints</b> along the edge of the board</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/build/workbench.jpg" width="100%" alt="The drone frame with motors and flight controller on a workbench"><br><b>3. On the workbench:</b> frame, motors and electronics, no propellers yet</td>
+    <td><img src="docs/images/build/motor_test.gif" width="100%" alt="One motor starts to spin on the workbench"><br><b>4. Motor test</b> without propellers: one motor starts to spin</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/images/build/flight.gif" width="70%" alt="The real drone takes off from a tree stump and flies"><br><b>5. In the air,</b> flown by me. The background is blurred for privacy</td>
+  </tr>
+</table>
 
 ## Fly in the simulator
 
@@ -60,6 +79,10 @@ in a separate simulator and watch it on the map:
 ```sh
 uv run skysearch demo link
 ```
+
+![Simulator: the link is cut, the drone flies home and lands](docs/images/lost_link.gif)
+
+*Simulator, 6 times faster than real time.*
 
 To look at any flight from a separate, view-only program, start this in
 another terminal and fly with `skysearch fly --no-browser`:

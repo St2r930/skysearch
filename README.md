@@ -1,6 +1,7 @@
 # SkySearch
 
 [![Tests](https://github.com/St2r930/skysearch/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/St2r930/skysearch/actions/workflows/tests.yml)
+*The badge covers only the tests that need no simulator.*
 
 A project to build a search drone that surveys an area and looks for people
 with its camera.
@@ -101,3 +102,5 @@ uv run skysearch demo link
 
 **Safety lock:** for now the program refuses to start the motors of anything
 except the simulator ([details](docs/safety.md#safety-lock)).
+
+[Known limits and ideas](docs/limits.md) · [MIT License](LICENSE)
